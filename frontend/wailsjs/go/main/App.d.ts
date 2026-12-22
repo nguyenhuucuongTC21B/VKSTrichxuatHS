@@ -42,5 +42,11 @@ export function SelectPdfs():Promise<Array<main.PdfMeta>>;
 
 export function UnloadModel():Promise<boolean>;
 
+export function OcrScanned(arg1:Array<string>):Promise<boolean>;
+
+export function SelectViocrExe():Promise<main.ViocrInfo>;
+
 export function VerifyDocxOutput(arg1:string):Promise<Array<string>>;
+
+export function ViocrStatus():Promise<main.ViocrInfo>;
 

@@ -10,6 +10,7 @@
  *   - Mỗi bước có TIÊU CHÍ NGHIỆM THU đo được (ribbon + bảng kiểm Bước 3.1).
  *   - Mọi thay đổi đều ghi NHẬT KÝ — không thao tác im lặng.
  *   - Sản phẩm xuất ra được HẬU KIỂM (quét biến sót) bằng số liệu cụ thể.
+ *   - File scan qua OCR đều được CHẤM chất lượng (tỉ lệ âm tiết ≥ 85%).
  * ============================================================ */
 "use strict";
 
@@ -29,6 +30,9 @@ const state = {
   aiSt: null,       // trạng thái AI engine lần cuối nhận được (sự kiện ai:status)
   log: [],          // nhật ký phiên [{t, text}] — mới nhất đầu
   exportInfo: null, // {path, leftovers:[], verifyOk, ms} hậu kiểm lần xuất gần nhất
+  viocr: null,      // {found, path, version} trạng thái engine OCR viocr
+  ocrMeta: {},      // path -> {pages, ms, ratio, textLen} kết quả OCR đã chạy
+  ocrRunning: false,
 };
 
 /* ---------------- Tiện ích DOM ---------------- */
@@ -83,12 +87,17 @@ function setStep(i, cls, text) {
   if (cls !== "none") el.closest(".pstep").classList.add(cls);
 }
 
+// File dùng được cho trích xuất = có lớp văn bản HOẶC đã OCR xong.
+function usableFile(f) { return !f.isScanned || !!state.ocrMeta[f.path]; }
+
 function pipeline() {
   /* Bước 1 — Nguồn dữ liệu: đạt khi có kết quả trích xuất */
-  const s1cls = state.rows.length ? "ok" : (state.files.length ? "warn" : "none");
+  const usable = state.files.filter(usableFile).length;
+  const s1cls = state.rows.length ? "ok" : (usable ? "warn" : (state.files.length ? "warn" : "none"));
+  const ocrCnt = state.files.filter((f) => f.isScanned && state.ocrMeta[f.path]).length;
   const s1txt = state.rows.length
     ? `${state.rows.length} kết quả`
-    : (state.files.length ? `${state.files.length} file, chưa chạy` : "chưa chọn PDF");
+    : (usable ? `${usable} file${ocrCnt ? ` (${ocrCnt} đã OCR)` : ""}, chưa chạy` : (state.files.length ? "chưa chọn PDF" : "chưa chọn PDF"));
   setStep(1, s1cls, s1txt);
 
   /* Bước 2 — Mẫu & nội dung: đạt khi mọi biến còn giữ đều có nội dung */
@@ -126,11 +135,14 @@ function renderPreflight() {
   const ic = { ok: "✓", warn: "!", bad: "✕" };
 
   /* 1 — Nguồn dữ liệu */
+  const scanCnt = state.files.filter((f) => f.isScanned && !state.ocrMeta[f.path]).length;
+  const usableCnt = state.files.filter(usableFile).length;
   if (state.rows.length) {
     const okCnt = state.rows.filter((r) => !r.err).length;
     items.push(["ok", "Nguồn dữ liệu", `${state.rows.length} kết quả trích xuất, ${okCnt} không lỗi.`]);
-  } else if (state.files.length) {
-    items.push(["warn", "Nguồn dữ liệu", `${state.files.length} file đã chọn nhưng chưa chạy trích xuất — có thể soạn bằng dữ liệu nhập tay.`]);
+  } else if (usableCnt) {
+    items.push(scanCnt ? ["warn", "Nguồn dữ liệu", `${usableCnt} file dùng được, ${scanCnt} file scan chưa OCR — có thể chạy trích xuất phần dùng được trước.`]
+                       : ["warn", "Nguồn dữ liệu", `${usableCnt} file đã chọn nhưng chưa chạy trích xuất.`]);
   } else {
     items.push(["warn", "Nguồn dữ liệu", "Chưa chọn PDF — soạn thảo vẫn hoạt động với dữ liệu nhập tay ở Bước 2.2."]);
   }
@@ -281,6 +293,103 @@ rt.EventsOn("browser:done", (d) => {
 });
 
 /* ============================================================
+ * OCR FILE SCAN QUA VIOCR (Bước 1.1) — ảnh trang → viocr.exe →
+ * văn bản; chất lượng chấm bằng tỉ lệ âm tiết hợp lệ (≥85% đạt,
+ * ngưỡng phân loại trang của viocr).
+ * ============================================================ */
+async function refreshViocr() {
+  try {
+    const st = await App.ViocrStatus();
+    renderViocrStatus(st);
+  } catch (e) {
+    renderViocrStatus(null);
+  }
+}
+
+function renderViocrStatus(st) {
+  state.viocr = st || null;
+  const el = $("viocrStatus");
+  if (st && st.found) {
+    el.textContent = `✓ sẵn sàng${st.version ? " — " + st.version : ""} · ${st.path ? basename(st.path) : ""}`;
+    el.className = "ocr-status ocr-ok";
+  } else {
+    el.textContent = "chưa tìm thấy — đặt viocr.exe cạnh VKSTrichxuatHS.exe hoặc nhấn Chọn";
+    el.className = "ocr-status ocr-bad";
+  }
+  updateOcrButtons();
+}
+
+function updateOcrButtons() {
+  const scans = state.files.filter((f) => f.isScanned && !state.ocrMeta[f.path]);
+  $("ocrBar").hidden = !state.files.some((f) => f.isScanned);
+  $("btnOcrAll").disabled = state.ocrRunning || !state.viocr || !state.viocr.found || !scans.length;
+  $("btnOcrAll").textContent = state.ocrRunning ? "⏳ Đang OCR…" : `OCR ${scans.length} file scan`;
+}
+
+async function startOcr(paths) {
+  if (state.ocrRunning) { toast("warn", "Đang OCR file khác — chờ hoàn tất"); return; }
+  if (!state.viocr || !state.viocr.found) { toast("err", "Chưa có viocr.exe — hãy đặt cạnh VKSTrichxuatHS.exe hoặc nhấn 'Chọn viocr.exe…'"); return; }
+  state.ocrRunning = true;
+  updateOcrButtons();
+  setProgress("ocrProgressWrap", "ocrBarFill", "ocrProgressText", 0, "Chuẩn bị trích ảnh trang…");
+  try {
+    await App.OcrScanned(paths);
+  } catch (e) {
+    toast("err", String(e));
+    state.ocrRunning = false;
+    updateOcrButtons();
+    setProgress("ocrProgressWrap", "ocrBarFill", "ocrProgressText", null);
+  }
+}
+
+rt.EventsOn("ocr:progress", (d) => {
+  // {file, page, pages, fileIndex, fileTotal, phase} — phase: extract|ocr
+  const pct = ((d.fileIndex + (d.page - 0.5) / Math.max(1, d.pages)) / Math.max(1, d.fileTotal)) * 100;
+  setProgress("ocrProgressWrap", "ocrBarFill", "ocrProgressText", pct,
+    d.phase === "extract" ? `Trích ảnh trang ${d.page}/${d.pages}: ${basename(d.file)}` : `OCR trang ${d.page}/${d.pages}: ${basename(d.file)}`);
+});
+
+rt.EventsOn("ocr:done", (d) => {
+  // {file, path, ok, pages, ms, ratio, textLen, err}
+  state.ocrRunning = false;
+  setProgress("ocrProgressWrap", "ocrBarFill", "ocrProgressText", null);
+  const f = state.files.find((x) => x.path === d.path);
+  if (d.ok) {
+    state.ocrMeta[d.path] = { pages: d.pages, ms: d.ms, ratio: d.ratio, textLen: d.textLen };
+    if (f) { f.numPages = d.pages; f.textLen = d.textLen; }
+    const pct = Math.round((d.ratio || 0) * 100);
+    const secs = ((d.ms || 0) / 1000).toFixed(1);
+    if ((d.ratio || 0) >= 0.85) {
+      toast("ok", `OCR xong ${basename(d.file)}: ${d.pages} trang · ${secs}s · chất lượng ${pct}% (đạt ≥85%)`);
+    } else {
+      toast("warn", `OCR xong ${basename(d.file)} nhưng chất lượng THẤP: ${pct}% < 85% — bản scan có thể mờ/nghiêng, cân nhắc scan lại`);
+    }
+    logAction(`OCR xong ${basename(d.file)}: ${d.pages} trang · ${secs}s · âm tiết hợp lệ ${pct}%`);
+  } else {
+    toast("err", `OCR lỗi ${basename(d.file)}: ${d.err}`);
+    logAction(`OCR LỖI ${basename(d.file)}: ${d.err}`);
+  }
+  renderFileList();
+  updateOcrButtons();
+  pipeline();
+});
+
+$("btnOcrAll").addEventListener("click", () => {
+  const paths = state.files.filter((f) => f.isScanned && !state.ocrMeta[f.path]).map((f) => f.path);
+  if (!paths.length) { toast("warn", "Không còn file scan nào cần OCR"); return; }
+  startOcr(paths);
+});
+
+$("btnPickViocr").addEventListener("click", async () => {
+  try {
+    const st = await App.SelectViocrExe();
+    if (st && st.path) logAction("Cấu hình viocr: " + st.path);
+    renderViocrStatus(st);
+    if (st && st.found) toast("ok", "Đã nhận engine OCR viocr" + (st.version ? " " + st.version : ""));
+  } catch (e) { toast("err", String(e)); }
+});
+
+/* ============================================================
  * Chuyển tab (tab button + ribbon + phím tắt dùng chung)
  * ============================================================ */
 function switchTab(name) {
@@ -315,17 +424,24 @@ const GUIDE_HTML = `
 <p><b>VKSTrichxuatHS</b> soạn thảo văn bản theo <b>quy trình 4 bước</b> có tiêu chí nghiệm thu — mỗi bước phải đạt tiêu chí đo được mới chuyển bước, mọi thay đổi đều ghi vào Nhật ký.</p>
 <h3>Quy trình</h3>
 <ul>
-  <li><b>Bước 1 — Nguồn dữ liệu:</b> chọn PDF → định nghĩa bộ trường (AI đề xuất) → chạy trích xuất → xuất Excel. Đạt khi có bảng kết quả.</li>
+  <li><b>Bước 1 — Nguồn dữ liệu:</b> chọn PDF → định nghĩa bộ trường (AI đề xuất) → chạy trích xuất → xuất Excel. File <b>ảnh scan</b> được OCR offline bằng viocr (kèm chấm chất lượng âm tiết ≥ 85%).</li>
   <li><b>Bước 2 — Mẫu &amp; nội dung:</b> import mẫu .docx chứa <code>{{ten_bien}}</code> → gửi dữ liệu từ Bước 1 → AI soạn nội dung từng biến, sửa tay trực tiếp.</li>
   <li><b>Bước 3 — Kiểm tra &amp; xuất:</b> bảng kiểm 4 tiêu chí (nguồn / mẫu / nội dung / AI) → xem trước trang giấy → xuất Word. Sau khi xuất, phần mềm <b>quét lại file</b> và báo số biến còn sót — không bỏ sót im lặng.</li>
   <li><b>Bước 4 — Browser Agent (công cụ phụ):</b> tự động hoá thao tác trên Chrome/Edge bằng AI, phục vụ cập nhật dữ liệu lên cổng thông tin.</li>
 </ul>
+<h3>OCR file scan bằng viocr</h3>
+<ul>
+  <li>Engine OCR là <b>viocr</b> (cùng tác giả, offline 100%): đặt <code>viocr.exe</code> cạnh <code>VKSTrichxuatHS.exe</code> — phần mềm tự tìm; không thấy thì nhấn "Chọn viocr.exe…".</li>
+  <li>Phần mềm tự trích ảnh từng trang scan trong PDF rồi đưa cho viocr nhận dạng (PP-OCRv5 + VietOCR, hỗ trợ seq2seq/transformer).</li>
+  <li>Kết quả được <b>chấm chất lượng</b> bằng tỉ lệ âm tiết tiếng Việt hợp lệ trên từ điển 18.778 âm tiết: <b>≥ 85% đạt</b> (ngưỡng phân loại trang của viocr); thấp hơn sẽ cảnh báo để bạn scan lại.</li>
+  <li>Sau OCR, file scan dùng được như PDF thường: chạy trích xuất, xuất Excel, gửi sang Bước 2.</li>
+</ul>
 <h3>Nguyên tắc làm việc</h3>
 <ul>
-  <li><b>Không thao tác im lặng:</b> xóa/khôi phục biến, AI soạn, xuất file… đều được ghi log (nút 🕘 ở thanh tab, tối đa 200 dòng gần nhất).</li>
+  <li><b>Không thao tác im lặng:</b> xóa/khôi phục biến, AI soạn, OCR, xuất file… đều được ghi log (nút 🕘 ở thanh tab, tối đa 200 dòng gần nhất).</li>
   <li><b>Biến thiếu nội dung phải được xác nhận:</b> danh sách đỏ ở Bước 3.1; muốn xuất bản nháp thì phải tick "Tôi đã xem xét…" — phần mềm không tự bỏ qua.</li>
-  <li><b>Đo bằng số:</b> thời gian, số file lỗi, số biến đã soạn, số biến sót sau xuất đều hiển thị ngay trong giao diện.</li>
-  <li><b>100% cục bộ:</b> model AI chạy trên máy, dữ liệu hồ sơ không rời khỏi máy.</li>
+  <li><b>Đo bằng số:</b> thời gian, số file lỗi, số biến đã soạn, số biến sót sau xuất, chất lượng OCR % đều hiển thị ngay trong giao diện.</li>
+  <li><b>100% cục bộ:</b> model AI và OCR chạy trên máy, dữ liệu hồ sơ không rời khỏi máy.</li>
 </ul>
 <h3>Phím tắt</h3>
 <ul>
@@ -359,7 +475,7 @@ $("modalOk").addEventListener("click", closeModal);
 $("modalWrap").addEventListener("click", (e) => { if (e.target === $("modalWrap")) closeModal(); });
 
 /* ============================================================
- * TAB 1 — PDF + trường dữ liệu + trích xuất
+ * Bước 1 — PDF + trường dữ liệu + OCR + trích xuất
  * ============================================================ */
 
 /* ---- Chọn file PDF ---- */
@@ -370,6 +486,7 @@ $("btnSelectPdfs").addEventListener("click", async () => {
     state.files = metas;
     renderFileList();
     logAction(`Chọn ${metas.length} file PDF`);
+    refreshViocr();
     pipeline();
   } catch (e) { toast("err", String(e)); }
 });
@@ -378,23 +495,36 @@ function renderFileList() {
   const box = $("pdfList");
   box.innerHTML = "";
   state.files.forEach((f) => {
+    const ocr = state.ocrMeta[f.path];
+    let badge, extra = "";
+    if (ocr) {
+      badge = `<span class="badge badge-ok">OCR ✓ ${Math.round((ocr.ratio || 0) * 100)}%</span>`;
+      extra = ` (sau OCR: ${ocr.textLen} ký tự · ${(ocr.ms / 1000).toFixed(1)}s)`;
+    } else if (f.isScanned) {
+      badge = `<span class="badge badge-scan">ẢNH SCAN — cần OCR</span>`;
+    } else {
+      badge = f.err ? ` <span class="badge badge-scan">lỗi</span>` : `<span class="badge badge-ok">OK</span>`;
+    }
     const div = document.createElement("div");
     div.className = "file-item";
-    const badge = f.isScanned
-      ? `<span class="badge badge-scan">ẢNH SCAN — cần OCR</span>`
-      : `<span class="badge badge-ok">OK</span>`;
-    const err = f.err && !f.isScanned ? ` <span class="badge badge-scan">lỗi</span>` : "";
+    const ocrBtn = (f.isScanned && !ocr)
+      ? `<button class="btn btn-sm btn-ocr" data-ocr="${esc(f.path)}" title="Trích ảnh từng trang + OCR offline bằng viocr" ${state.ocrRunning ? "disabled" : ""}>🔍 OCR</button>`
+      : "";
     div.innerHTML = `<span class="name" title="${esc(f.path)}">${esc(f.name)}</span>
-      <span class="info">${f.numPages} trang · ${f.textLen} ký tự</span> ${badge}${err}`;
+      <span class="info">${f.numPages} trang · ${f.textLen} ký tự${extra}</span> ${badge}${ocrBtn}`;
     box.appendChild(div);
   });
+  box.querySelectorAll("[data-ocr]").forEach((el) => {
+    el.addEventListener("click", () => startOcr([el.dataset.ocr]));
+  });
+  updateOcrButtons();
 }
 
 /* ---- Auto-detect schema ---- */
 $("btnAutoDetect").addEventListener("click", async () => {
-  const sample = state.files[0];
-  if (!sample) { toast("warn", "Hãy chọn ít nhất 1 file PDF làm mẫu"); return; }
-  if (sample.isScanned) { toast("err", "File mẫu là PDF ảnh scan, không có văn bản để phân tích"); return; }
+  const sample = state.files.find(usableFile);
+  if (!sample) { toast("warn", "Hãy chọn ít nhất 1 file PDF có văn bản (hoặc OCR file scan trước)"); return; }
+  if (sample.isScanned) { toast("err", "File mẫu là PDF scan đã OCR — chất lượng OCR ảnh hưởng tới kết quả nhận diện"); }
   $("btnAutoDetect").disabled = true;
   toast("info", "AI đang phân tích file mẫu để đề xuất bộ trường…");
   try {
@@ -479,13 +609,15 @@ function collectFieldRows() {
   });
 }
 
-/* ---- Chạy trích xuất ---- */
+/* ---- Chạy trích xuất (file dùng được = có text hoặc đã OCR) ---- */
 $("btnRunExtract").addEventListener("click", () => {
   collectFieldRows();
   const note = $("extractNote").value.trim();
-  const files = state.files.filter((f) => !f.isScanned).map((f) => f.path);
-  if (!files.length) { toast("warn", "Không có file PDF hợp lệ nào (file scan bị loại)"); return; }
+  const files = state.files.filter(usableFile).map((f) => f.path);
+  const blocked = state.files.length - files.length;
+  if (!files.length) { toast("warn", "Không có file dùng được nào — file scan hãy OCR trước"); return; }
   if (!state.fields.length) { toast("warn", "Hãy định nghĩa ít nhất 1 trường dữ liệu"); return; }
+  if (blocked) toast("info", `Bỏ qua ${blocked} file scan chưa OCR`);
   $("btnRunExtract").disabled = true;
   extractT0 = Date.now();
   setProgress("extractProgressWrap", "extractBar", "extractProgressText", 0, "Bắt đầu…");
@@ -836,7 +968,7 @@ $("btnReverify").addEventListener("click", async () => {
 });
 
 /* ============================================================
- * TAB 4 — Browser Agent (công cụ phụ)
+ * Bước 4 — Browser Agent (công cụ phụ)
  * ============================================================ */
 
 $("btnBrowserStart").addEventListener("click", () => {
@@ -891,6 +1023,7 @@ function browserLogAppend(text, cls, prependBreak) {
     $("appVersion").textContent = "v" + info.version;
   } catch (e) { /* bỏ qua */ }
   logAction("Mở phiên làm việc mới");
-  pipeline(); // vẽ ribbon + bảng kiểm lần đầu
+  refreshViocr(); // phát hiện viocr.exe cạnh exe (OCR engine)
+  pipeline();     // vẽ ribbon + bảng kiểm lần đầu
   // Trạng thái model sẽ được cập nhật qua sự kiện ai:status từ backend
 })();

@@ -75,7 +75,20 @@
           <span id="selectProgressText"></span>
         </div>
         <div id="pdfList" class="file-list"></div>
-        <p class="hint">Cảnh báo tự động nếu file là PDF ảnh scan (không có lớp văn bản) — hãy OCR trước khi trích xuất.</p>
+        <div id="ocrBar" class="ocr-bar" hidden>
+          <div class="ocr-head">
+            <b>🔍 OCR file scan</b>
+            <span id="viocrStatus" class="ocr-status">—</span>
+            <button id="btnPickViocr" class="btn btn-sm">Chọn viocr.exe…</button>
+            <button id="btnOcrAll" class="btn btn-sm btn-primary" disabled>OCR tất cả file scan</button>
+          </div>
+          <p class="hint" style="margin-top:6px">File ảnh scan không có lớp văn bản sẽ được trích ảnh từng trang rồi OCR offline bằng <b>viocr</b> (cùng tác giả, đặt cạnh VKSTrichxuatHS.exe). Kết quả qua cổng chất lượng: tỉ lệ âm tiết tiếng Việt hợp lệ ≥ 85%.</p>
+          <div class="progress-wrap" id="ocrProgressWrap" hidden>
+            <div class="progress"><div class="bar" id="ocrBarFill"></div></div>
+            <span id="ocrProgressText"></span>
+          </div>
+        </div>
+        <p class="hint">Cảnh báo tự động nếu file là PDF ảnh scan (không có lớp văn bản) — nhấn OCR để nhận dạng offline, hoặc tìm bản có lớp văn bản.</p>
       </div>
 
       <div class="card">

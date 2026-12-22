@@ -74,8 +74,20 @@ export function SelectPdfs() {
   return window['go']['main']['App']['SelectPdfs']();
 }
 
+export function OcrScanned(arg1) {
+  return window['go']['main']['App']['OcrScanned'](arg1);
+}
+
+export function SelectViocrExe() {
+  return window['go']['main']['App']['SelectViocrExe']();
+}
+
 export function VerifyDocxOutput(arg1) {
   return window['go']['main']['App']['VerifyDocxOutput'](arg1);
+}
+
+export function ViocrStatus() {
+  return window['go']['main']['App']['ViocrStatus']();
 }
 
 export function UnloadModel() {

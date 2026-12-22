@@ -2,7 +2,7 @@
 
 **Ứng dụng Windows Desktop thuần Go — trích xuất hồ sơ PDF và soạn thảo văn bản hành chính bằng AI chạy cục bộ 100% offline.**
 
-> Một file `VKSTrichxuatHS.exe` duy nhất (~25–35MB) + file model `.gguf` đặt cạnh exe. Không cần Internet, không gửi dữ liệu ra ngoài, không cần cài trình biên dịch C/C++ (`CGO_ENABLED=0`).
+> Một file `VKSTrichxuatHS.exe` duy nhất (~25–35MB) + file model `.gguf` và `viocr.exe` (OCR file scan, tuỳ chọn) đặt cạnh exe. Không cần Internet, không gửi dữ liệu ra ngoài, không cần cài trình biên dịch C/C++ (`CGO_ENABLED=0`).
 
 ## Tính năng
 
@@ -20,20 +20,32 @@ Giao diện tổ chức theo **quy trình 4 bước có tiêu chí nghiệm thu*
 - **Nút ✕ bên cạnh từng biến** AI phát hiện: biến nào không cần cho văn bản cuối thì xóa đi — biến đã xóa được thay bằng chuỗi rỗng khi xuất và **đoạn văn trống chứa nó bị gỡ bỏ hẳn** (an toàn cho đoạn nằm trong bảng, chứa ảnh). AI cũng **bỏ qua biến đã xóa** khi soạn thảo nên chạy nhanh hơn đáng kể. Xóa nhầm? Nhấn ↩ trên chip hoặc "khôi phục tất cả".
 - **Khung "Xem trước Word"** (Bước 3.2): trang giấy A4 (đúng khổ và lề trang của mẫu, canh lề/đậm/nghiêng/cỡ chữ theo run của mẫu, vẽ bảng biểu) hiển thị trực quan văn bản sau khi thay biến — cập nhật **ngay khi bạn gõ** ở Bước 2.3. Giá trị đã điền **nền vàng**, thẻ chưa có nội dung **{{đỏ}}**, biến đã xóa không hiển thị.
 
+## Mới ở bản 1.1.2 — OCR file scan tích hợp (kế thừa engine viocr)
+
+File PDF **ảnh scan** giờ dùng được trọn vẹn trong quy trình: VKST trích ảnh từng trang nhúng trong PDF rồi đưa cho **viocr** — engine OCR tiếng Việt offline (PP-OCRv5 det + VietOCR rec, cùng tác giả, đặt cạnh `VKSTrichxuatHS.exe`) — nhận dạng xong tự động vào lại Bước 1.3 như PDF thường.
+
+- **Kiến trúc bridge, không phá tính thuần Go**: VKST giữ nguyên `CGO_ENABLED=0` — phần nặng (model ~290MB + ONNX Runtime) nằm trong `viocr.exe` độc lập. Giao tiếp qua CLI: `viocr --json --quiet trang1.jpg trang2.png…` → mỗi trang 1 dòng JSON trên stdout (`internal/ocr`), tiến trình real-time theo từng trang.
+- **Trích ảnh trang thuần Go** (`internal/pdfscan`): giải mã ảnh nhúng DCTDecode (JPEG máy scan), FlateDecode thô (Gray/RGB 8-bit và bitmap 1-bit), chuỗi filter kép `[/FlateDecode /DCTDecode]`; tự loại mộc/con dấu (< 400px); JPX/CCITTFax/JBIG2 được nhận diện và báo rõ là chưa hỗ trợ thay vì im lặng.
+- **Cổng chất lượng OCR** (`internal/vi` — port từ bộ hiệu chỉnh có kiểm soát M4 của viocr): chấm tỉ lệ âm tiết tiếng Việt hợp lệ trên từ điển **18.778 âm tiết** nhúng sẵn; **≥ 85% đạt** (đúng ngưỡng phân loại trang của viocr) — dưới ngưỡng sẽ cảnh báo để người dùng scan lại, không chấp nhận im lặng. Chuẩn hoá NFC/NFD đầy đủ (khắc phục lỗi tách token khi OCR trả về dạng decomposed).
+- **Đo được mọi bước**: thời gian trích ảnh, thời gian OCR trung bình/trang, số ký tự sau OCR, tỉ lệ âm tiết — hiển thị tại Bước 1.1, badge file chuyển thành `OCR ✓ 97%`, đồng thời ghi vào app.log.
+- **Cấu hình zero-touch**: tự tìm `viocr.exe` cạnh exe VKST (các tên `viocr.exe`, `viocr-windows-x64.exe`…), không thấy thì nhấn "Chọn viocr.exe…" — đường dẫn lưu lâu dài tại `%AppData%\VKSTrichxuatHS\viocr-path.txt`.
+- **Công cụ chẩn đoán**: `go run ./tools/e2eocr <file.pdf>` chạy toàn chuỗi không cần GUI (trích ảnh → OCR → chấm chất lượng) — dùng để kiểm chứng máy thật.
+- **Giới hạn đã công bố**: chỉ OCR PDF scan dạng ảnh trang JPEG/Flate (chiếm gần hết máy scan phổ thông); JPX (JPEG2000)/CCITT/JBIG2 chưa hỗ trợ; thứ tự trang = thứ tự object ảnh trong file (đúng quy ước máy scan 1 ảnh/trang).
+
 ## Mới ở bản 1.1.0 — quy trình làm việc khoa học (kế thừa từ dự án viocr)
 
-Các ưu điểm đã được nghiên cứu từ mã nguồn `viocr` và chuyển hóa phù hợp với mô hình desktop Wails của VKSTrichxuatHS — mỗi điểm đều có lý do kỹ thuật, không chép máy móc:
+Các ưu điểm đã được nghiên cứu từ mã nguồn `viocr` và chuyển hóa phù hợp với mô hình desktop Wails — mỗi điểm đều có lý do kỹ thuật, không chép máy móc:
 
 | Nguyên tắc ở viocr | Áp dụng vào VKSTrichxuatHS |
 |---|---|
-| Các panel đánh số `1. ĐẦU VÀO → 2. KẾT QUẢ` + phân loại trang có ngưỡng nghiệm thu (tỉ lệ âm tiết ≥ 85%) | **Ribbon quy trình 4 bước** dưới thanh tab: mỗi bước hiện trạng thái (đạt / cảnh báo / chưa làm) kèm số liệu cụ thể; nhấn vào bước để chuyển tab. Không cho phép "bỏ qua im lặng": cần trải qua các bước mới có sản phẩm |
+| Các panel đánh số `1. ĐẦU VÀO → 2. KẾT QUẢ` + phân loại trang có ngưỡng nghiệm thu (tỉ lệ âm tiết ≥ 85%) | **Ribbon quy trình 4 bước** dưới thanh tab: mỗi bước hiện trạng thái (đạt / cảnh báo / chưa làm) kèm số liệu cụ thể; nhấn vào bước để chuyển tab |
 | Bộ hiệu chỉnh **CÓ KIỂM SOÁT** — "mọi chỗ sửa đều ghi log, không sửa im lặng" (M4), modal "Chỗ đã sửa" | **Nhật ký phiên làm việc**: mọi thao tác (import mẫu, xóa/khôi phục biến, AI soạn, xuất file…) được ghi kèm thời gian, xem lại qua nút 🕘 trên thanh tab (tối đa 200 dòng); đồng bộ ghi vào `app.log` |
-| **Bench M6** — CER/WER đo bằng số, "không cảm tính"; UI hiển thị ký tự/độ tin cậy/thời gian | **Dòng thống kê đo được** sau mỗi operations: số file lỗi + thời gian trích xuất; số biến AI đã soạn + thời gian trung bình/biến |
+| **Bench M6** — CER/WER đo bằng số, "không cảm tính"; UI hiển thị ký tự/độ tin cậy/thời gian | **Dòng thống kê đo được** sau mỗi thao tác: số file lỗi + thời gian trích xuất; số biến AI đã soạn + thời gian trung bình/biến |
 | Hậu kiểm sản phẩm (pNeedsRebuild so CER > 20% mới dựng lại; bench gold/out) | **Hậu kiểm tự động sau xuất**: `internal/docx/verify.go` quét lại file `.docx` vừa tạo (cùng quy ước ghép text theo đoạn với engine thay thế), liệt kê biến còn sót; 7 unit test bảo trợ; nút "Quét lại file đã xuất" |
 | Trang chữ PDF chưa đạt ngưỡng → chặn đưa vào đường Text | **Bảng kiểm preflight Bước 3.1**: 4 tiêu chí (nguồn / mẫu / nội dung / AI) với màu trạng thái; nút Xuất tự khóa khi chưa có mẫu; biến thiếu nội dung phải được xác nhận "vẫn xuất bản nháp" mới cho qua |
 | Modal **Hướng dẫn / Giới thiệu** ngay trong giao diện | **Modal Hướng dẫn** (F1): quy trình 4 bước, nguyên tắc làm việc, phím tắt (`Ctrl+1..4` chuyển bước, `Esc` đóng) |
 
-Không chuyển sang: engine OCR / LDM / đường Text PDF của viocr (khác phạm vi — VKST làm việc trên lớp văn bản .docx và PDF có text); giao diện web local (VKST là desktop Wails có sẵn); layout sidebar (ribbon đạt cùng mục tiêu định vị quy trình mà không phá bố cục hiện có).
+Không chuyển sang: giao diện web local (VKST là desktop Wails có sẵn); layout sidebar (ribbon đạt cùng mục tiêu định vị quy trình mà không phá bố cục hiện có).
 
 ## Kiến trúc
 
@@ -46,6 +58,9 @@ Không chuyển sang: engine OCR / LDM / đường Text PDF của viocr (khác p
 │  │    ├─ loader_windows.go: giải nén DLL nhúng → %LOCALAPPDATA%\libs      │
 │  │    └─ engine.go: mmap, nCtx 4096, 4–6 threads, NGpuLayers=99           │
 │  ├─ internal/pdf         ledongthuc/pdf — bóc tách + phát hiện scan       │
+│  ├─ internal/pdfscan     trích ảnh trang scan (DCT/Flate) cho đường OCR   │
+│  ├─ internal/ocr         bridge gọi viocr.exe --json (NDJSON per trang)   │
+│  ├─ internal/vi          cổng chất lượng: từ điển 18.778 âm tiết ≥ 85%    │
 │  ├─ internal/extractor   Auto-Detect Schema + lọc hàng loạt               │
 │  ├─ internal/docx        template engine {{...}} giữ nguyên định dạng     │
 │  ├─ internal/docgen      AI soạn nội dung từng biến → render .docx        │
@@ -54,8 +69,8 @@ Không chuyển sang: engine OCR / LDM / đường Text PDF của viocr (khác p
 └───────────────────────────────────────────────────────────────────────────┘
         │                                   │
         ▼                                   ▼
-  Qwen3-4B-UD-Q3_K_XL.gguf        %LOCALAPPDATA%\VKSTrichxuatHS\libs\
-  (đặt CẠNH file exe, đọc mmap)   (llama.dll, ggml.dll... giải nén 1 lần)
+  Qwen3-4B-UD-Q3_K_XL.gguf        viocr.exe (cạnh VKST, OCR file scan)
+  (đặt CẠNH file exe, đọc mmap)   + %LOCALAPPDATA%\VKSTrichxuatHS\libs\
 ```
 
 ## Thư viện chính (toàn bộ thuần Go, không CGO)
@@ -130,7 +145,7 @@ git push origin v1.0.0
 ```
 VKSTrichxuatHS/
 ├── main.go                      # Wails entry, embed frontend/
-├── app.go                       # Bindings cho 4 bước quy trình
+├── app.go                       # Bindings cho 4 bước quy trình + OCR
 ├── wails.json
 ├── go.mod
 ├── build.ps1                    # Build script (tải DLL qua yzma → libs.zip → wails build)
@@ -139,21 +154,25 @@ VKSTrichxuatHS/
 ├── internal/
 │   ├── ai/                      # engine + loader DLL (libs.zip / libs/)
 │   ├── pdf/reader.go
+│   ├── pdfscan/pdfscan.go       # trích ảnh trang scan (DCT/Flate) thuần Go
+│   ├── ocr/ocr.go               # bridge gọi viocr.exe --json (NDJSON)
+│   ├── vi/vi.go                 # cổng chất lượng âm tiết (từ điển nhúng)
 │   ├── extractor/service.go
 │   ├── docx/template.go         # máy biến mẫu {{...}} giữ nguyên định dạng
-│   ├── docx/verify.go           # hậu kiểm: quét biến còn sót trong file đã xuất
+│   ├── docx/verify.go           # hậu kiểm: quét biến còn sót sau xuất
 │   ├── docgen/generator.go
 │   ├── browser/agent.go
 │   ├── report/excel.go
 │   └── normalize/normalize.go
 ├── frontend/                    # index.html, style.css, app.js (không cần npm)
+├── tools/e2eocr/                # chẩn đoán đường OCR không cần GUI
 ├── samples/                     # mẫu .docx + mẫu cấu hình JSON
 └── docs/BUILD_WINDOWS.md
 ```
 
 ## Lưu ý quan trọng
 
-- **PDF ảnh scan**: thư viện đọc PDF thuần Go chỉ bóc tách được lớp văn bản. File scan sẽ bị cảnh báo (badge đỏ) — hãy OCR bằng phần mềm khác trước.
+- **PDF ảnh scan (bản 1.1.2)**: được OCR trực tiếp trong phần mềm qua engine **viocr** — chỉ cần đặt `viocr.exe` (tải từ github.com/nguyenhuucuongTC21B/viocr, bản 64-bit Windows ~290MB chứa sẵn model) cạnh `VKSTrichxuatHS.exe`. Không có viocr thì vẫn cảnh báo badge đỏ như cũ.
 - **Mẫu .docx**: phải lưu ở định dạng `.docx` hiện đại (không phải `.doc` cũ). Biến giữ chỗ dạng `{{ten_bien}}` — xem mẫu ví dụ tại `samples/`.
 - **Browser Agent** yêu cầu máy có Chrome hoặc Edge (Windows 10/11 mặc định có Edge). Agent chạy có cửa sổ trình duyệt để bạn quan sát, có nút Dừng khẩn cấp.
 - **Offline tuyệt đối**: không có lời gọi mạng nào lúc runtime. DLL trích xuất vào `%LOCALAPPDATA%` và model đọc từ ổ đĩa cục bộ.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -20,9 +21,15 @@ import (
 	"vkstrichxuaths/internal/docx"
 	"vkstrichxuaths/internal/extractor"
 	"vkstrichxuaths/internal/normalize"
+	"vkstrichxuaths/internal/ocr"
 	"vkstrichxuaths/internal/pdf"
+	"vkstrichxuaths/internal/pdfscan"
 	"vkstrichxuaths/internal/report"
+	"vkstrichxuaths/internal/vi"
 )
+
+// ViocrInfo là trạng thái engine OCR viocr (alias của ocr.Info).
+type ViocrInfo = ocr.Info
 
 // ModelStatus là trạng thái AI engine gửi về giao diện.
 type ModelStatus struct {
@@ -77,6 +84,9 @@ type App struct {
 	lastRows   []extractor.RowResult
 
 	browserRunning bool
+
+	viocr       ocr.Info // engine OCR tìm thấy lần gần nhất
+	ocrRunning  bool
 }
 
 // NewApp khởi tạo ứng dụng.
@@ -744,4 +754,172 @@ func (a *App) BrowserStop() bool {
 // BrowserIsRunning báo phiên có đang chạy không.
 func (a *App) BrowserIsRunning() bool {
 	return a.agent.IsRunning()
+}
+
+// ============================================================
+// Bindings OCR (v1.1.2): file PDF scan → viocr.exe → văn bản
+// Kế thừa kiến trúc viocr: engine OCR là 1 exe độc lập đặt cạnh
+// VKSTrichxuatHS.exe; VKST trích ảnh trang (internal/pdfscan) rồi
+// gọi viocr --json (internal/ocr). Chất lượng chấm bằng tỉ lệ âm
+// tiết hợp lệ (internal/vi — ngưỡng 85% như pipeline của viocr).
+// ============================================================
+
+// configDir trả thư mục cấu hình ứng dụng (%AppData%\VKSTrichxuatHS) —
+// cùng chỗ với app.log, chứa thêm viocr-path.txt.
+func configDir() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "VKSTrichxuatHS")
+}
+
+// ViocrStatus báo trạng thái engine OCR: tự tìm viocr.exe cạnh exe VKST
+// (hoặc theo đường dẫn người dùng đã chọn), kèm version tra bằng --version.
+func (a *App) ViocrStatus() ViocrInfo {
+	info := ocr.Locate(configDir())
+	if info.Found && info.Version == "" {
+		if v := ocr.Version(a.ctx, info.Path); v != "" {
+			info.Version = strings.TrimSpace(strings.TrimPrefix(v, "viocr"))
+		}
+	}
+	a.mu.Lock()
+	a.viocr = info
+	a.mu.Unlock()
+	return info
+}
+
+// SelectViocrExe mở hộp thoại cho người dùng chỉ định viocr.exe khi không
+// đặt cạnh VKSTrichxuatHS.exe. Đường dẫn được lưu lâu dài (viocr-path.txt).
+func (a *App) SelectViocrExe() (ViocrInfo, error) {
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Chọn file engine OCR viocr (viocr.exe / viocr-windows-x64.exe)",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "viocr engine", Pattern: "*.exe;viocr*"},
+			{DisplayName: "Tất cả file", Pattern: "*"},
+		},
+	})
+	if err != nil {
+		return ViocrInfo{}, err
+	}
+	if path == "" {
+		return a.ViocrStatus(), nil
+	}
+	if err := ocr.SavePath(configDir(), path); err != nil {
+		return ViocrInfo{}, fmt.Errorf("không lưu được đường dẫn viocr: %w", err)
+	}
+	log.Printf("viocr: người dùng chỉ định engine: %s", path)
+	return a.ViocrStatus(), nil
+}
+
+// OcrScanned OCR hàng loạt file PDF ảnh scan bằng viocr (bất đồng bộ, chạy
+// tuần tự từng file). Quy trình mỗi file — mỗi bước đều đo được:
+//   1) trích ảnh trang nhúng (internal/pdfscan, pure Go)
+//   2) viocr.exe --json nhận dạng từng ảnh (internal/ocr, progress real-time)
+//   3) ghép văn bản + chấm chất lượng vi.ValidRatio (ngưỡng 85% của viocr)
+//   4) thay document trong cache → Bước 1.3 trích xuất dùng được như PDF thường
+// Phát sự kiện "ocr:progress" theo trang và "ocr:done" theo file.
+func (a *App) OcrScanned(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	a.mu.Lock()
+	if a.ocrRunning {
+		a.mu.Unlock()
+		a.toast("warn", "Đang OCR file khác — hãy chờ hoàn tất")
+		return false
+	}
+	a.ocrRunning = true
+	vioc := a.viocr.Path
+	a.mu.Unlock()
+	if vioc == "" {
+		info := ocr.Locate(configDir())
+		if !info.Found {
+			a.toast("error", "Chưa tìm thấy viocr.exe — đặt cạnh VKSTrichxuatHS.exe hoặc nhấn 'Chọn viocr.exe…'")
+			a.mu.Lock()
+			a.ocrRunning = false
+			a.mu.Unlock()
+			return false
+		}
+		vioc = info.Path
+	}
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("PANIC ocr: %v\n%s", r, debug.Stack())
+			}
+			a.mu.Lock()
+			a.ocrRunning = false
+			a.mu.Unlock()
+		}()
+
+		total := len(paths)
+		for fi, p := range paths {
+			start := time.Now()
+			name := filepath.Base(p)
+			emitDone := func(ok bool, pages int, ratio float64, textLen int, errStr string) {
+				runtime.EventsEmit(a.ctx, "ocr:done", map[string]any{
+					"file": name, "path": p, "ok": ok, "pages": pages,
+					"ms": time.Since(start).Milliseconds(), "ratio": ratio,
+					"textLen": textLen, "err": errStr,
+				})
+			}
+
+			tmp, err := os.MkdirTemp("", "vkst-ocr-*")
+			if err != nil {
+				emitDone(false, 0, 0, 0, "không tạo được thư mục tạm: "+err.Error())
+				continue
+			}
+			// 1) Trích ảnh trang (progress: phase extract).
+			imgs, err := pdfscan.ExtractPageImages(p, tmp, func(i, n int) {
+				runtime.EventsEmit(a.ctx, "ocr:progress", map[string]any{
+					"file": name, "page": i, "pages": n,
+					"fileIndex": fi, "fileTotal": total, "phase": "extract",
+				})
+			})
+			if err != nil {
+				_ = os.RemoveAll(tmp)
+				emitDone(false, 0, 0, 0, err.Error())
+				continue
+			}
+
+			// 2) OCR từng ảnh (progress: phase ocr).
+			pages, ocrErr := ocr.Run(a.ctx, vioc, imgs, func(i, n int) {
+				runtime.EventsEmit(a.ctx, "ocr:progress", map[string]any{
+					"file": name, "page": i, "pages": n,
+					"fileIndex": fi, "fileTotal": total, "phase": "ocr",
+				})
+			})
+			if ocrErr != nil && len(pages) == 0 {
+				_ = os.RemoveAll(tmp)
+				emitDone(false, len(imgs), 0, 0, ocrErr.Error())
+				continue
+			}
+
+			// 3) Ghép văn bản + chấm chất lượng âm tiết.
+			text := ocr.JoinText(pages)
+			ratio := vi.ValidRatio(text)
+			doc := &pdf.Document{
+				Path: p, Name: name, NumPages: len(imgs),
+				Text: text, TextLen: utf8.RuneCountInString(text),
+				IsScanned: false,
+			}
+			if ocrErr != nil {
+				doc.Err = ocrErr.Error() // cảnh báo OCR một phần
+			} else if ratio < vi.Threshold {
+				doc.Err = fmt.Sprintf("chất lượng OCR thấp (%.0f%% < %.0f%%) — bản scan có thể mờ/nghiêng", ratio*100, vi.Threshold*100)
+			}
+			a.mu.Lock()
+			a.docs[p] = doc
+			a.mu.Unlock()
+			_ = os.RemoveAll(tmp)
+
+			// 4) Ghi log đo được (nguyên tắc: mọi bước đều có số liệu).
+			log.Printf("ocr: %s — %d trang, %d ký tự, tỉ lệ âm tiết %.0f%%, %.1fs",
+				name, len(imgs), doc.TextLen, ratio*100, time.Since(start).Seconds())
+			emitDone(true, len(imgs), ratio, doc.TextLen, "")
+		}
+	}()
+	return true
 }

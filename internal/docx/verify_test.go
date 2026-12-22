@@ -8,6 +8,11 @@ import (
 	"testing"
 )
 
+// verify_test.go — hậu kiểm sản phẩm: VerifyDocxOutput phải báo đúng danh sách
+// biến còn sót trong file .docx đã xuất, bao gồm cả biến tách nhiều run.
+// Nguyên tắc đối chiếu: cùng cách ghép text theo đoạn như engine thay thế,
+// nên biến ReplaceEx xử lý được thì hậu kiểm cũng thấy, và ngược lại.
+
 // mkZip tạo file zip nhiều entry (dùng để dựng .docx có header/footer).
 func mkZip(path string, files map[string]string) (string, error) {
 	f, err := os.Create(path)
@@ -32,11 +37,6 @@ func mkZip(path string, files map[string]string) (string, error) {
 func writeRawFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
-
-// verify_test.go — hậu kiểm sản phẩm: VerifyDocxOutput phải báo đúng danh sách
-// biến còn sót trong file .docx đã xuất, bao gồm cả biến tách nhiều run.
-// Nguyên tắc đối chiếu: cùng cách ghép text theo đoạn như engine thay thế,
-// nên biến ReplaceEx xử lý được thì hậu kiểm cũng thấy, và ngược lại.
 
 // File xuất sạch (mọi biến đã thay/xóa) → danh sách sót phải rỗng.
 func TestVerifyCleanOutput(t *testing.T) {
@@ -100,9 +100,9 @@ func TestVerifyScansHeaderFooter(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "co-header.docx")
 	f, err := mkZip(p, map[string]string{
-		"word/document.xml":  `<w:document><w:body><w:p><w:t>Nội dung sạch</w:t></w:p></w:body></w:document>`,
-		"word/header1.xml":   `<w:hdr><w:p><w:t>Trang {{so_trang}}</w:t></w:p></w:hdr>`,
-		"word/footer1.xml":   `<w:ftr><w:p><w:t>{{don_vi}}</w:t></w:p></w:ftr>`,
+		"word/document.xml": `<w:document><w:body><w:p><w:t>Nội dung sạch</w:t></w:p></w:body></w:document>`,
+		"word/header1.xml":  `<w:hdr><w:p><w:t>Trang {{so_trang}}</w:t></w:p></w:hdr>`,
+		"word/footer1.xml":  `<w:ftr><w:p><w:t>{{don_vi}}</w:t></w:p></w:ftr>`,
 	})
 	if err != nil {
 		t.Fatalf("tạo zip lỗi: %v", err)

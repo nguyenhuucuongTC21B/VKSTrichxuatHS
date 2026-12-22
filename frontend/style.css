@@ -111,6 +111,18 @@ body { display: flex; flex-direction: column; min-height: 100vh; }
 .p-arrow { color: var(--muted); font-weight: 700; flex: none; }
 @media (max-width: 900px) { .pstep .p-t { display: none; } }
 
+/* ---------- OCR engine bar (Bước 1.1) ---------- */
+.ocr-bar {
+  margin-top: 10px; padding: 10px 12px;
+  background: #f0f5fb; border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.ocr-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.ocr-status { font-size: 12.5px; font-weight: 600; }
+.ocr-status.ocr-ok { color: var(--ok); }
+.ocr-status.ocr-bad { color: var(--err); }
+.btn-ocr { border-color: var(--primary-2); color: var(--primary); white-space: nowrap; }
+
 main { flex: 1; padding: 16px; }
 
 .tab-panel { display: none; }
