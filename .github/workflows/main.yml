@@ -1,0 +1,71 @@
+name: Build VKSTrichxuatHS.exe (Windows)
+
+# Tự động biên dịch VKSTrichxuatHS.exe mỗi khi push nhánh main,
+# và đính kèm exe vào Release khi đánh tag v* (v1.0.0, v1.1.0...)
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Add GOPATH bin to PATH
+        shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\go\bin"
+
+      - name: Install Wails CLI & yzma CLI
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          go install github.com/hybridgroup/yzma@latest
+          wails -version
+          yzma version
+
+      - name: Download llama.cpp DLLs via yzma (CPU AVX2)
+        shell: pwsh
+        run: |
+          yzma install --lib llama_libs --processor cpu --os windows
+          Get-ChildItem llama_libs
+
+      - name: Package DLLs into internal/ai/libs.zip (embed)
+        shell: pwsh
+        run: |
+          Compress-Archive -Path llama_libs\*.dll -DestinationPath internal\ai\libs.zip -CompressionLevel Optimal -Force
+
+      - name: Build VKSTrichxuatHS.exe (CGO_ENABLED=0, -ldflags "-s -w")
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          wails build -ldflags "-s -w" -clean
+          Get-Item build\bin\VKSTrichxuatHS.exe | Select-Object Name, Length
+
+      - name: Upload artifact (mỗi lần push)
+        uses: actions/upload-artifact@v4
+        with:
+          name: VKSTrichxuatHS-exe
+          path: build/bin/VKSTrichxuatHS.exe
+          if-no-files-found: error
+
+      - name: Attach exe to GitHub Release (khi đánh tag v*)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/bin/VKSTrichxuatHS.exe
+          fail_on_unmatched_files: true
