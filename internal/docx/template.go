@@ -289,6 +289,115 @@ func replaceParagraph(para string, values map[string]string, count *int) string 
 	return out
 }
 
+// blockTokRe khớp token mở/đóng các khối cấu trúc để xác định đoạn nào nằm
+// bên trong ô bảng hoặc khung văn bản (text box) — những đoạn đó không được
+// gỡ bỏ vì sẽ phá cấu trúc XML (ô bảng phải có ít nhất 1 đoạn).
+var blockTokRe = regexp.MustCompile(`</?w:(tbl|tr|tc|p|txbxContent)[\s/>]`)
+
+// protectedDepths quét XML và trả về "độ sâu được bảo vệ" (số w:tc + w:txbxContent
+// đang mở) tại vị trí bắt đầu của mỗi đoạn <w:p>. Độ sâu > 0 nghĩa là đoạn nằm
+// trong ô bảng hoặc text box — phải giữ nguyên dù trống.
+func protectedDepths(xml string) map[int]int {
+	out := map[int]int{}
+	depth := 0
+	for _, m := range blockTokRe.FindAllStringSubmatchIndex(xml, -1) {
+		name := xml[m[2]:m[3]]
+		closing := xml[m[0]+1] == '/'
+		selfClose := xml[m[1]-1] == '/'
+		switch name {
+		case "tc", "txbxContent":
+			switch {
+			case closing:
+				depth--
+			case !selfClose:
+				depth++
+			}
+		case "p":
+			if !closing && !selfClose {
+				out[m[0]] = depth
+			}
+		}
+	}
+	return out
+}
+
+// protectedContent báo đoạn XML có chứa ảnh/trường tự động/liên kết không —
+// những đoạn này không được gỡ dù phần text trống.
+func protectedContent(para string) bool {
+	for _, mark := range []string{"<w:drawing", "<w:pict", "<w:object", "<w:fldChar", "<w:instrText", "<w:hyperlink"} {
+		if strings.Contains(para, mark) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReplaceEx thay thẻ giữ chỗ theo values như Replace, đồng thời xử lý biến bị xóa:
+//   - biến có tên trong deleted (key đã chuẩn hoá) được thay bằng chuỗi rỗng;
+//   - đoạn văn chứa biến đã xóa mà trở nên hoàn toàn trống sau khi thay, không nằm
+//     trong ô bảng/text box và không chứa ảnh/trường tự động thì được gỡ bỏ hẳn
+//     khỏi XML để văn bản xuất ra không còn dòng trắng.
+func ReplaceEx(xml string, values map[string]string, deleted map[string]bool) (string, int) {
+	if len(deleted) == 0 {
+		return Replace(xml, values)
+	}
+	eff := make(map[string]string, len(values)+len(deleted))
+	for k, v := range values {
+		eff[normalize.Key(k)] = v
+	}
+	for k := range deleted {
+		if k = normalize.Key(k); k != "" {
+			eff[k] = ""
+		}
+	}
+
+	depths := protectedDepths(xml)
+	count := 0
+	var b strings.Builder
+	pos := 0
+	for _, loc := range paraRe.FindAllStringSubmatchIndex(xml, -1) {
+		start, end := loc[0], loc[1]
+		if start > pos {
+			b.WriteString(xml[pos:start])
+		}
+		para := xml[start:end]
+		if dropPara(para, depths[start], eff, deleted) {
+			// gỡ bỏ đoạn: không ghi gì ra kết quả
+		} else {
+			b.WriteString(replaceParagraph(para, eff, &count))
+		}
+		pos = end
+	}
+	b.WriteString(xml[pos:])
+	return b.String(), count
+}
+
+// dropPara quyết định có gỡ bỏ đoạn văn này không: phải chứa ít nhất 1 biến đã
+// xóa, thành trống hoàn toàn sau khi thay thế, nằm ngoài bảng/text box và
+// không chứa ảnh/trường tự động.
+func dropPara(para string, depth int, eff map[string]string, deleted map[string]bool) bool {
+	if depth > 0 {
+		return false
+	}
+	if protectedContent(para) {
+		return false
+	}
+	combined := strings.Join(runTexts(para), "")
+	hasDeleted := false
+	for _, m := range phRe.FindAllStringSubmatch(combined, -1) {
+		if deleted[normalize.Key(m[1])] {
+			hasDeleted = true
+			break
+		}
+	}
+	if !hasDeleted {
+		return false
+	}
+	replaced, _ := Replace(para, eff)
+	after := strings.Join(runTexts(replaced), "")
+	return strings.TrimSpace(after) == ""
+}
+
 // runeIndexToRunePos đổi vị trí byte sang vị trí rune (placeholder key là rune-safe).
 func runeIndexToRunePos(s string, bytePos int) int {
 	if bytePos >= len(s) {
@@ -375,6 +484,12 @@ func (t *Template) SaveAs(outPath string, replacements map[string][]byte) error 
 // values: key đã chuẩn hoá (lowercase snake_case) -> nội dung thay thế.
 // Trả về tổng số thẻ đã thay thế.
 func ProcessTemplate(srcPath, outPath string, values map[string]string) (int, error) {
+	return ProcessTemplateEx(srcPath, outPath, values, nil)
+}
+
+// ProcessTemplateEx như ProcessTemplate nhưng kèm danh sách biến bị xóa:
+// biến trong deleted được thay bằng chuỗi rỗng và đoạn trống chứa nó bị gỡ hẳn.
+func ProcessTemplateEx(srcPath, outPath string, values map[string]string, deleted map[string]bool) (int, error) {
 	t, err := Load(srcPath)
 	if err != nil {
 		return 0, err
@@ -382,7 +497,7 @@ func ProcessTemplate(srcPath, outPath string, values map[string]string) (int, er
 	total := 0
 	repl := map[string][]byte{}
 	for _, name := range t.ContentFiles() {
-		newXML, n := Replace(string(t.entries[name]), values)
+		newXML, n := ReplaceEx(string(t.entries[name]), values, deleted)
 		if n > 0 {
 			repl[name] = []byte(newXML)
 			total += n

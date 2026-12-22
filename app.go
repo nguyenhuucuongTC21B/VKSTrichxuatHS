@@ -17,7 +17,9 @@ import (
 	"vkstrichxuaths/internal/ai"
 	"vkstrichxuaths/internal/browser"
 	"vkstrichxuaths/internal/docgen"
+	"vkstrichxuaths/internal/docx"
 	"vkstrichxuaths/internal/extractor"
+	"vkstrichxuaths/internal/normalize"
 	"vkstrichxuaths/internal/pdf"
 	"vkstrichxuaths/internal/report"
 )
@@ -581,8 +583,10 @@ func (a *App) ImportDocxTemplate() (*TemplateInfo, error) {
 }
 
 // GenerateDocContent gọi AI viết nội dung cho từng biến của mẫu (bất đồng bộ).
+// deleted là danh sách biến người dùng đã xóa (không cần) — AI bỏ qua các biến
+// đó để tiết kiệm thời gian soạn thảo.
 // Phát sự kiện "docgen:progress" sau mỗi biến và "docgen:done" khi xong.
-func (a *App) GenerateDocContent(templatePath, dataJSON, note string, existing map[string]string) bool {
+func (a *App) GenerateDocContent(templatePath, dataJSON, note string, existing map[string]string, deleted []string) bool {
 	if !a.engine.IsLoaded() {
 		a.toast("error", ai.ErrNotLoaded.Error())
 		return false
@@ -598,6 +602,19 @@ func (a *App) GenerateDocContent(templatePath, dataJSON, note string, existing m
 			runtime.EventsEmit(a.ctx, "docgen:done", map[string]any{"err": err.Error()})
 			return
 		}
+		if len(deleted) > 0 {
+			del := make(map[string]bool, len(deleted))
+			for _, k := range deleted {
+				del[normalize.Key(k)] = true
+			}
+			kept := make([]docgen.VarInfo, 0, len(vars))
+			for _, v := range vars {
+				if !del[v.Name] {
+					kept = append(kept, v)
+				}
+			}
+			vars = kept
+		}
 		values, err := docgen.GenerateValues(a.engine, dataJSON, note, vars, existing, func(done, total int, name string) {
 			runtime.EventsEmit(a.ctx, "docgen:progress", map[string]any{"done": done, "total": total, "name": name})
 		})
@@ -611,11 +628,13 @@ func (a *App) GenerateDocContent(templatePath, dataJSON, note string, existing m
 }
 
 // ExportDocx thay biến trong mẫu bằng giá trị đã xem trước và xuất file Word mới.
-func (a *App) ExportDocx(templatePath string, values map[string]string) (string, error) {
+// deleted là danh sách biến người dùng đã xóa: biến được thay bằng chuỗi rỗng,
+// đoạn trống chứa nó bị gỡ hẳn để văn bản xuất ra sạch sẽ.
+func (a *App) ExportDocx(templatePath string, values map[string]string, deleted []string) (string, error) {
 	if templatePath == "" {
 		return "", fmt.Errorf("chưa chọn file mẫu .docx")
 	}
-	if len(values) == 0 {
+	if len(values) == 0 && len(deleted) == 0 {
 		return "", fmt.Errorf("chưa có nội dung để xuất")
 	}
 	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
@@ -634,11 +653,40 @@ func (a *App) ExportDocx(templatePath string, values map[string]string) (string,
 	if !strings.HasSuffix(strings.ToLower(path), ".docx") {
 		path += ".docx"
 	}
-	if err := docgen.Render(templatePath, path, values); err != nil {
+	if err := docgen.RenderEx(templatePath, path, values, deleted); err != nil {
 		return "", err
+	}
+	// Hậu kiểm sản phẩm (nguyên tắc "không bỏ sót im lặng"): quét lại file
+	// vừa xuất, mọi biến còn sót đều được ghi log để truy vết qua app.log.
+	if left, verr := docx.VerifyDocxOutput(path); verr != nil {
+		log.Printf("verify: không hậu kiểm được %s: %v", filepath.Base(path), verr)
+	} else if len(left) > 0 {
+		log.Printf("verify: %s còn %d biến giữ chỗ: %s", filepath.Base(path), len(left), strings.Join(left, ", "))
+	} else {
+		log.Printf("verify: %s sạch — 0 biến sót", filepath.Base(path))
 	}
 	a.toast("info", "Đã xuất văn bản: "+filepath.Base(path))
 	return path, nil
+}
+
+// VerifyDocxOutput quét file .docx (mẫu hoặc file đã xuất) và trả về danh sách
+// biến giữ chỗ {{...}} còn sót — dùng cho bảng kiểm "Kiểm tra & Xuất bản"
+// ở Tab 3 của giao diện: kết quả đo được, không cảm tính.
+func (a *App) VerifyDocxOutput(path string) ([]string, error) {
+	if path == "" {
+		return nil, fmt.Errorf("chưa có đường dẫn file để kiểm tra")
+	}
+	return docx.VerifyDocxOutput(path)
+}
+
+// GetTemplatePreview phân tích cấu trúc trang của mẫu .docx (khối đoạn/bảng,
+// canh lề, định dạng chữ, khổ giấy, lề trang) để giao diện vẽ khung xem trước
+// dạng Word. Chỉ đọc file mẫu — không sửa gì.
+func (a *App) GetTemplatePreview(templatePath string) (*docx.PreviewDoc, error) {
+	if templatePath == "" {
+		return nil, fmt.Errorf("chưa chọn file mẫu .docx")
+	}
+	return docgen.PreviewTemplate(templatePath)
 }
 
 // ============================================================

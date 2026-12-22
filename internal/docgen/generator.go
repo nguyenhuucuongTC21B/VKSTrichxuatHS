@@ -129,10 +129,33 @@ func TrimData(s string, maxChars int) string {
 
 // Render thay các biến bằng values và xuất file .docx mới giữ nguyên định dạng.
 func Render(templatePath, outPath string, values map[string]string) error {
+	return RenderEx(templatePath, outPath, values, nil)
+}
+
+// RenderEx như Render nhưng kèm danh sách biến bị xóa: biến trong deleted được
+// thay bằng chuỗi rỗng và đoạn văn trở nên trống chứa nó bị gỡ bỏ hẳn khỏi file
+// xuất (người dùng chọn "biến nào không cần thì xóa đi" ở giao diện).
+func RenderEx(templatePath, outPath string, values map[string]string, deleted []string) error {
 	nv := make(map[string]string, len(values))
 	for k, v := range values {
 		nv[normalize.Key(k)] = v
 	}
-	_, err := docx.ProcessTemplate(templatePath, outPath, nv)
+	del := make(map[string]bool, len(deleted))
+	for _, k := range deleted {
+		if k = normalize.Key(k); k != "" {
+			del[k] = true
+		}
+	}
+	_, err := docx.ProcessTemplateEx(templatePath, outPath, nv, del)
 	return err
+}
+
+// PreviewTemplate phân tích cấu trúc trang của mẫu .docx để giao diện vẽ
+// khung xem trước dạng Word (canh lề, đậm/nghiêng, cỡ chữ, bảng biểu...).
+func PreviewTemplate(path string) (*docx.PreviewDoc, error) {
+	t, err := docx.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	return t.Preview(), nil
 }

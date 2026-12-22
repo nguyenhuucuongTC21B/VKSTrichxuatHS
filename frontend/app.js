@@ -3,10 +3,17 @@
  * Gọi backend Go qua window.go.main.App.<method>()
  * Nhận sự kiện nền qua window.runtime.EventsOn(...)
  * (Dùng optional chaining để trang vẫn render được khi xem ngoài Wails.)
+ *
+ * Quy trình làm việc 4 bước (kế thừa nguyên tắc từ dự án viocr):
+ *   1) Nguồn dữ liệu → 2) Mẫu & nội dung → 3) Kiểm tra & xuất → 4) Công cụ
+ * Nguyên tắc khoa học áp dụng:
+ *   - Mỗi bước có TIÊU CHÍ NGHIỆM THU đo được (ribbon + bảng kiểm Bước 3.1).
+ *   - Mọi thay đổi đều ghi NHẬT KÝ — không thao tác im lặng.
+ *   - Sản phẩm xuất ra được HẬU KIỂM (quét biến sót) bằng số liệu cụ thể.
  * ============================================================ */
 "use strict";
 
-const App = (window.go && window.go.main && window.go.main.App) || {};
+const App = (window.go && window.go.main.App) || {};
 const rt = window.runtime || { EventsOn: () => {} };
 
 /* ---------------- Trạng thái toàn cục ---------------- */
@@ -16,12 +23,18 @@ const state = {
   rows: [],         // kết quả trích xuất [{file, path, data, raw, err}]
   template: null,   // {path, name, vars:[{name,count,context}]}
   values: {},       // key -> nội dung đã soạn (preview editable)
-  dataJSON: "",     // dữ liệu nguồn cho Tab 2
+  deleted: new Set(), // các biến người dùng đã xóa (loại khỏi file xuất)
+  preview: null,    // cấu trúc trang mẫu từ GetTemplatePreview (xem trước Word)
+  dataJSON: "",     // dữ liệu nguồn cho Bước 2
+  aiSt: null,       // trạng thái AI engine lần cuối nhận được (sự kiện ai:status)
+  log: [],          // nhật ký phiên [{t, text}] — mới nhất đầu
+  exportInfo: null, // {path, leftovers:[], verifyOk, ms} hậu kiểm lần xuất gần nhất
 };
 
 /* ---------------- Tiện ích DOM ---------------- */
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const basename = (p) => String(p || "").split(/[\\/]/).pop();
 
 function toast(level, message) {
   const box = document.createElement("div");
@@ -39,10 +52,150 @@ function setProgress(wrapId, barId, textId, percent, text) {
   $(textId).textContent = text || "";
 }
 
+/* ============================================================
+ * NHẬT KÝ PHIÊN — nguyên tắc "mọi thay đổi đều ghi log, không
+ * thao tác im lặng" (kế thừa bộ hiệu chỉnh có kiểm soát của viocr).
+ * ============================================================ */
+function logAction(text) {
+  const d = new Date();
+  const t = d.toLocaleTimeString("vi-VN", { hour12: false });
+  state.log.unshift({ t, text });
+  if (state.log.length > 200) state.log.length = 200;
+  $("logCount").textContent = state.log.length;
+}
+
+function renderLogModal() {
+  const rows = state.log.map((e) =>
+    `<tr><td class="log-time">${esc(e.t)}</td><td>${esc(e.text)}</td></tr>`).join("");
+  $("modalBody").innerHTML = state.log.length
+    ? `<table class="log-table"><thead><tr><th style="width:90px">Thời gian</th><th>Hành động</th></tr></thead><tbody>${rows}</tbody></table>`
+    : `<p class="hint">Phiên làm việc chưa có thao tác nào được ghi lại.</p>`;
+}
+
+/* ============================================================
+ * RIBBON QUY TRÌNH — mỗi bước có tiêu chí nghiệm thu đo được.
+ * Trạng thái: ok (đạt) / warn (cảnh báo) / none (chưa làm).
+ * ============================================================ */
+function setStep(i, cls, text) {
+  const el = $("pstep" + i);
+  el.textContent = text;
+  el.closest(".pstep").classList.remove("ok", "warn");
+  if (cls !== "none") el.closest(".pstep").classList.add(cls);
+}
+
+function pipeline() {
+  /* Bước 1 — Nguồn dữ liệu: đạt khi có kết quả trích xuất */
+  const s1cls = state.rows.length ? "ok" : (state.files.length ? "warn" : "none");
+  const s1txt = state.rows.length
+    ? `${state.rows.length} kết quả`
+    : (state.files.length ? `${state.files.length} file, chưa chạy` : "chưa chọn PDF");
+  setStep(1, s1cls, s1txt);
+
+  /* Bước 2 — Mẫu & nội dung: đạt khi mọi biến còn giữ đều có nội dung */
+  const vars = state.template ? state.template.vars : [];
+  const kept = vars.filter((v) => !state.deleted.has(v.name));
+  const filled = kept.filter((v) => String(state.values[v.name] ?? "").trim()).length;
+  const s2cls = !state.template ? "none" : (kept.length && filled === kept.length ? "ok" : "warn");
+  const s2txt = !state.template
+    ? "chưa import mẫu"
+    : `${filled}/${kept.length} biến · ${state.deleted.size} đã xóa`;
+  setStep(2, s2cls, s2txt);
+
+  /* Bước 3 — Kiểm tra & xuất: đạt khi file xuất ra hậu kiểm 0 biến sót */
+  const ex = state.exportInfo;
+  const s3cls = !ex ? "none" : (!ex.verifyOk || ex.leftovers.length ? "warn" : "ok");
+  const s3txt = !ex ? "chưa xuất" : (!ex.verifyOk ? "không hậu kiểm được" : (ex.leftovers.length ? `${ex.leftovers.length} biến sót` : "sạch ✓"));
+  setStep(3, s3cls, s3txt);
+
+  setStep(4, "none", "Browser Agent");
+  renderPreflight();
+}
+
+/* ============================================================
+ * BẢNG KIỂM TRƯỚC XUẤT (preflight, Bước 3.1) — 4 tiêu chí,
+ * mỗi tiêu chí có bằng chứng cụ thể. Xuất chỉ bật khi mẫu có
+ * sẵn và biến thiếu được người dùng XÁC NHẬN (không bỏ sót im lặng).
+ * ============================================================ */
+function renderPreflight() {
+  const box = $("preflightList");
+  if (!box) return;
+  const vars = state.template ? state.template.vars : [];
+  const kept = vars.filter((v) => !state.deleted.has(v.name));
+  const missing = kept.filter((v) => !String(state.values[v.name] ?? "").trim());
+  const items = [];
+  const ic = { ok: "✓", warn: "!", bad: "✕" };
+
+  /* 1 — Nguồn dữ liệu */
+  if (state.rows.length) {
+    const okCnt = state.rows.filter((r) => !r.err).length;
+    items.push(["ok", "Nguồn dữ liệu", `${state.rows.length} kết quả trích xuất, ${okCnt} không lỗi.`]);
+  } else if (state.files.length) {
+    items.push(["warn", "Nguồn dữ liệu", `${state.files.length} file đã chọn nhưng chưa chạy trích xuất — có thể soạn bằng dữ liệu nhập tay.`]);
+  } else {
+    items.push(["warn", "Nguồn dữ liệu", "Chưa chọn PDF — soạn thảo vẫn hoạt động với dữ liệu nhập tay ở Bước 2.2."]);
+  }
+
+  /* 2 — Mẫu .docx */
+  if (state.template) {
+    items.push(["ok", "Mẫu .docx", `${state.template.name} — ${vars.length} biến, giữ ${kept.length}, đã xóa ${state.deleted.size}.`]);
+  } else {
+    items.push(["bad", "Mẫu .docx", "Chưa import mẫu ở Bước 2.1 — không thể xuất file Word."]);
+  }
+
+  /* 3 — Nội dung biến */
+  if (!state.template) {
+    items.push(["bad", "Nội dung biến", "Chưa có mẫu nên chưa soạn nội dung."]);
+  } else if (!missing.length) {
+    items.push(["ok", "Nội dung biến", `Đủ ${kept.length}/${kept.length} biến có nội dung (AI hoặc nhập tay).`]);
+  } else {
+    items.push(["warn", "Nội dung biến", `${missing.length}/${kept.length} biến chưa có nội dung — danh sách bên dưới.`]);
+  }
+
+  /* 4 — AI engine */
+  const ai = state.aiSt;
+  if (ai && ai.loaded) items.push(["ok", "AI engine", "Model đã nạp — có thể chạy soạn thảo và Browser Agent."]);
+  else if (ai && ai.loading) items.push(["warn", "AI engine", "Đang nạp model trong nền — chờ chip trạng thái chuyển xanh."]);
+  else items.push(["warn", "AI engine", "Model chưa nạp — AI soạn thảo chưa chạy được; xuất bằng giá trị đã nhập tay vẫn hoạt động."]);
+
+  box.innerHTML = items.map(([cls, title, detail]) =>
+    `<div class="chk ${cls}"><span class="ic">${ic[cls]}</span><span><b>${esc(title)}:</b> ${esc(detail)}</span></div>`).join("");
+
+  /* Danh sách biến thiếu + xác nhận xuất bản nháp */
+  $("missingWrap").hidden = !missing.length;
+  $("missingVars").innerHTML = missing.map((v) =>
+    `<span class="chip-var"><span class="chip-name">{{${esc(v.name)}}}</span><span class="chip-count">× ${v.count}</span></span>`).join("");
+
+  const canExport = !!state.template && (!missing.length || $("confirmMissing").checked);
+  $("btnExportDocx").disabled = !canExport;
+}
+
+function renderExportReport() {
+  const el = $("exportReport");
+  const ex = state.exportInfo;
+  $("btnReverify").hidden = !ex || !ex.verifyOk;
+  if (!ex) { el.hidden = true; return; }
+  el.hidden = false;
+  if (!ex.verifyOk) {
+    el.className = "stats-line";
+    el.innerHTML = "⚠ Không hậu kiểm được file vừa xuất — hãy kiểm tra thủ công trong Word.";
+    return;
+  }
+  if (ex.leftovers.length) {
+    el.className = "stats-line stats-warn";
+    el.innerHTML = `⚠ <b>${ex.leftovers.length} biến còn sót</b> trong ${esc(basename(ex.path))}: ` +
+      ex.leftovers.map((k) => `<code>{{${esc(k)}}}</code>`).join(" ") +
+      " — hãy điền nội dung ở Bước 2.3 (hoặc xóa biến ở Bước 2.1) rồi xuất lại.";
+  } else {
+    el.className = "stats-line stats-ok";
+    el.innerHTML = `✓ <b>Hậu kiểm đạt:</b> ${esc(basename(ex.path))} — 0 biến giữ chỗ còn sót (xong sau ${(ex.ms / 1000).toFixed(1)}s).`;
+  }
+}
+
 /* ---------------- Sự kiện từ backend ---------------- */
 rt.EventsOn("toast", (d) => toast(d.level, d.message));
 
 rt.EventsOn("ai:status", (st) => {
+  state.aiSt = st;
   const chip = $("aiStatusChip");
   const text = $("aiStatusText");
   chip.classList.remove("chip-ok", "chip-err");
@@ -63,6 +216,7 @@ rt.EventsOn("ai:status", (st) => {
   }
   if (!st.libsEmbedded && st.libsMessage) parts.push("DLL: " + st.libsMessage);
   $("aiMeta").textContent = parts.join("  ·  ");
+  pipeline();
 });
 
 rt.EventsOn("select:progress", (d) => {
@@ -71,6 +225,7 @@ rt.EventsOn("select:progress", (d) => {
   if (d.index === d.total) setTimeout(() => setProgress("selectProgressWrap", "selectBar", "selectProgressText", null), 900);
 });
 
+let extractT0 = 0;
 rt.EventsOn("extract:progress", (d) => {
   setProgress("extractProgressWrap", "extractBar", "extractProgressText",
     (d.index / d.total) * 100, `File ${d.index}/${d.total}: ${d.file}`);
@@ -81,9 +236,18 @@ rt.EventsOn("extract:done", (d) => {
   state.rows = d.rows || [];
   setProgress("extractProgressWrap", "extractBar", "extractProgressText", null);
   renderResults();
+  const errs = state.rows.filter((r) => r.err).length;
+  const secs = ((Date.now() - extractT0) / 1000).toFixed(1);
+  const st = $("extractStats");
+  st.hidden = false;
+  st.innerHTML = `📊 <b>Đo được:</b> ${state.rows.length} file · ${errs} lỗi · thời gian ${secs}s ` +
+    `(trung bình ${(secs / Math.max(1, state.rows.length)).toFixed(1)}s/file). Sẵn sàng xuất Excel hoặc gửi sang Bước 2.`;
+  logAction(`Trích xuất xong: ${state.rows.length} file (${errs} lỗi) trong ${secs}s`);
   toast("ok", `Trích xuất xong ${state.rows.length} file`);
+  pipeline();
 });
 
+let docgenT0 = 0;
 rt.EventsOn("docgen:progress", (d) => {
   setProgress("docgenProgressWrap", "docgenBar", "docgenProgressText",
     (d.done / Math.max(1, d.total)) * 100, `Biến ${d.done}/${d.total}: {{${d.name}}}`);
@@ -92,10 +256,19 @@ rt.EventsOn("docgen:progress", (d) => {
 rt.EventsOn("docgen:done", (d) => {
   setProgress("docgenProgressWrap", "docgenBar", "docgenProgressText", null);
   $("btnGenerateDoc").disabled = false;
-  if (d.err) { toast("err", d.err); return; }
+  if (d.err) { toast("err", d.err); logAction("AI soạn thảo LỖI: " + d.err); return; }
   state.values = d.values || {};
   renderPreview();
+  renderWordPreview();
+  const vars = state.template ? state.template.vars.filter((v) => !state.deleted.has(v.name)) : [];
+  const filled = vars.filter((v) => String(state.values[v.name] ?? "").trim()).length;
+  const secs = ((Date.now() - docgenT0) / 1000).toFixed(1);
+  const st = $("docgenStats");
+  st.hidden = false;
+  st.innerHTML = `📊 <b>Đo được:</b> AI soạn ${Object.keys(state.values).length} biến (${filled}/${vars.length} biến còn giữ có nội dung) · thời gian ${secs}s · trung bình ${(secs / Math.max(1, vars.length)).toFixed(1)}s/biến.`;
+  logAction(`AI soạn xong ${Object.keys(state.values).length} biến trong ${secs}s`);
   toast("ok", "AI đã soạn xong nội dung cho mẫu văn bản");
+  pipeline();
 });
 
 rt.EventsOn("browser:step", (st) => browserLogStep(st));
@@ -104,17 +277,86 @@ rt.EventsOn("browser:done", (d) => {
   $("btnBrowserStop").disabled = true;
   browserLogAppend(d.ok ? "" : (d.err || ""), "step-err", true);
   if (d.ok) browserLogAppend("— PHIÊN KẾT THÚC —", "step-n", true);
+  logAction("Browser Agent kết thúc phiên");
 });
 
-/* ---------------- Tab switching ---------------- */
+/* ============================================================
+ * Chuyển tab (tab button + ribbon + phím tắt dùng chung)
+ * ============================================================ */
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === name));
+  document.querySelectorAll(".pstep").forEach((s) => s.classList.toggle("cur", s.dataset.tab === name));
+  if (name === "tab3") renderPreflight();
+  fitWordPage(); // khung giấy vừa được hiện lại — cần đo lại kích thước
+}
+
 document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-    btn.classList.add("active");
-    $(btn.dataset.tab).classList.add("active");
-  });
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
+document.querySelectorAll(".pstep").forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
+/* Phím tắt: F1 hướng dẫn, Ctrl+1..4 chuyển tab, Esc đóng modal */
+document.addEventListener("keydown", (e) => {
+  if (e.key === "F1") { e.preventDefault(); openModal("guide"); return; }
+  if (e.key === "Escape" && !$("modalWrap").hidden) { closeModal(); return; }
+  if (e.ctrlKey && ["1", "2", "3", "4"].includes(e.key)) {
+    e.preventDefault();
+    switchTab("tab" + e.key);
+  }
+});
+
+/* ============================================================
+ * MODAL CHUNG — Hướng dẫn / Nhật ký
+ * ============================================================ */
+const GUIDE_HTML = `
+<p><b>VKSTrichxuatHS</b> soạn thảo văn bản theo <b>quy trình 4 bước</b> có tiêu chí nghiệm thu — mỗi bước phải đạt tiêu chí đo được mới chuyển bước, mọi thay đổi đều ghi vào Nhật ký.</p>
+<h3>Quy trình</h3>
+<ul>
+  <li><b>Bước 1 — Nguồn dữ liệu:</b> chọn PDF → định nghĩa bộ trường (AI đề xuất) → chạy trích xuất → xuất Excel. Đạt khi có bảng kết quả.</li>
+  <li><b>Bước 2 — Mẫu &amp; nội dung:</b> import mẫu .docx chứa <code>{{ten_bien}}</code> → gửi dữ liệu từ Bước 1 → AI soạn nội dung từng biến, sửa tay trực tiếp.</li>
+  <li><b>Bước 3 — Kiểm tra &amp; xuất:</b> bảng kiểm 4 tiêu chí (nguồn / mẫu / nội dung / AI) → xem trước trang giấy → xuất Word. Sau khi xuất, phần mềm <b>quét lại file</b> và báo số biến còn sót — không bỏ sót im lặng.</li>
+  <li><b>Bước 4 — Browser Agent (công cụ phụ):</b> tự động hoá thao tác trên Chrome/Edge bằng AI, phục vụ cập nhật dữ liệu lên cổng thông tin.</li>
+</ul>
+<h3>Nguyên tắc làm việc</h3>
+<ul>
+  <li><b>Không thao tác im lặng:</b> xóa/khôi phục biến, AI soạn, xuất file… đều được ghi log (nút 🕘 ở thanh tab, tối đa 200 dòng gần nhất).</li>
+  <li><b>Biến thiếu nội dung phải được xác nhận:</b> danh sách đỏ ở Bước 3.1; muốn xuất bản nháp thì phải tick "Tôi đã xem xét…" — phần mềm không tự bỏ qua.</li>
+  <li><b>Đo bằng số:</b> thời gian, số file lỗi, số biến đã soạn, số biến sót sau xuất đều hiển thị ngay trong giao diện.</li>
+  <li><b>100% cục bộ:</b> model AI chạy trên máy, dữ liệu hồ sơ không rời khỏi máy.</li>
+</ul>
+<h3>Phím tắt</h3>
+<ul>
+  <li><span class="kbd">Ctrl</span>+<span class="kbd">1..4</span> — chuyển nhanh giữa các bước.</li>
+  <li><span class="kbd">F1</span> — mở hướng dẫn này · <span class="kbd">Esc</span> — đóng cửa sổ.</li>
+</ul>
+<h3>Lưu ý kỹ thuật</h3>
+<ul>
+  <li>Model GGUF đặt cạnh file exe (nút "Chọn model…" để nạp file khác).</li>
+  <li>Nhật ký đầy đủ của engine ghi tại <code>%AppData%\\VKSTrichxuatHS\\app.log</code>.</li>
+</ul>`;
+
+function openModal(kind) {
+  if (kind === "guide") {
+    $("modalTitle").textContent = "Hướng dẫn quy trình làm việc";
+    $("modalBody").innerHTML = GUIDE_HTML;
+    $("modalBody").className = "guide";
+  } else {
+    $("modalTitle").textContent = "Nhật ký phiên làm việc";
+    $("modalBody").className = "";
+    renderLogModal();
+  }
+  $("modalWrap").hidden = false;
+}
+function closeModal() { $("modalWrap").hidden = true; }
+
+$("btnGuide").addEventListener("click", () => openModal("guide"));
+$("btnLog").addEventListener("click", () => openModal("log"));
+$("modalClose").addEventListener("click", closeModal);
+$("modalOk").addEventListener("click", closeModal);
+$("modalWrap").addEventListener("click", (e) => { if (e.target === $("modalWrap")) closeModal(); });
 
 /* ============================================================
  * TAB 1 — PDF + trường dữ liệu + trích xuất
@@ -127,6 +369,8 @@ $("btnSelectPdfs").addEventListener("click", async () => {
     if (!metas || !metas.length) return;
     state.files = metas;
     renderFileList();
+    logAction(`Chọn ${metas.length} file PDF`);
+    pipeline();
   } catch (e) { toast("err", String(e)); }
 });
 
@@ -158,6 +402,7 @@ $("btnAutoDetect").addEventListener("click", async () => {
     if (fields && fields.length) {
       state.fields = fields;
       renderFieldRows();
+      logAction(`AI đề xuất ${fields.length} trường từ ${basename(sample.path)}`);
       toast("ok", `AI đề xuất ${fields.length} trường — hãy rà soát và chỉnh sửa`);
     }
   } catch (e) { toast("err", String(e)); }
@@ -173,7 +418,10 @@ $("btnAddField").addEventListener("click", () => {
 $("btnSaveSchema").addEventListener("click", async () => {
   collectFieldRows();
   if (!state.fields.length) { toast("warn", "Chưa có trường nào để lưu"); return; }
-  try { await App.SaveSchemaTemplate(state.fields); } catch (e) { toast("err", String(e)); }
+  try {
+    const p = await App.SaveSchemaTemplate(state.fields);
+    if (p) logAction(`Lưu bộ mẫu ${state.fields.length} trường: ${basename(p)}`);
+  } catch (e) { toast("err", String(e)); }
 });
 
 $("btnLoadSchema").addEventListener("click", async () => {
@@ -182,6 +430,7 @@ $("btnLoadSchema").addEventListener("click", async () => {
     if (fields && fields.length) {
       state.fields = fields;
       renderFieldRows();
+      logAction(`Nạp ${fields.length} trường từ mẫu cấu hình`);
       toast("ok", `Đã nạp ${fields.length} trường từ mẫu cấu hình`);
     }
   } catch (e) { toast("err", String(e)); }
@@ -238,6 +487,7 @@ $("btnRunExtract").addEventListener("click", () => {
   if (!files.length) { toast("warn", "Không có file PDF hợp lệ nào (file scan bị loại)"); return; }
   if (!state.fields.length) { toast("warn", "Hãy định nghĩa ít nhất 1 trường dữ liệu"); return; }
   $("btnRunExtract").disabled = true;
+  extractT0 = Date.now();
   setProgress("extractProgressWrap", "extractBar", "extractProgressText", 0, "Bắt đầu…");
   App.RunExtraction(files, state.fields, note);
 });
@@ -266,11 +516,11 @@ $("btnExportExcel").addEventListener("click", async () => {
   collectFieldRows();
   try {
     const p = await App.ExportExcel(state.fields, state.rows);
-    if (p) toast("ok", "Đã lưu: " + p);
+    if (p) { toast("ok", "Đã lưu: " + p); logAction("Xuất Excel: " + basename(p)); }
   } catch (e) { toast("err", String(e)); }
 });
 
-/* ---- Gửi sang Tab 2 ---- */
+/* ---- Gửi sang Bước 2 ---- */
 $("btnSendToTab2").addEventListener("click", () => {
   if (!state.rows.length) { toast("warn", "Chưa có kết quả để gửi"); return; }
   const merged = {};
@@ -282,47 +532,143 @@ $("btnSendToTab2").addEventListener("click", () => {
   });
   state.dataJSON = JSON.stringify(merged, null, 2);
   $("dataJSON").value = state.dataJSON;
-  document.querySelector('[data-tab="tab2"]').click();
-  toast("ok", "Đã chuyển dữ liệu sang Tab 2");
+  switchTab("tab2");
+  toast("ok", "Đã chuyển dữ liệu sang Bước 2");
 });
 
 /* ============================================================
- * TAB 2 — Mẫu .docx + AI soạn thảo
+ * Bước 2 — Mẫu .docx + AI soạn thảo + chỉnh từng biến
  * ============================================================ */
 
+/* ---- Chuẩn hoá tên biến (khớp normalize.Key phía Go) ---- */
+function normKey(s) {
+  return (s || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/[ \t\-\/.]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+/* ---- Import mẫu: quét biến + đọc cấu trúc trang cho xem trước Word ---- */
 $("btnImportTemplate").addEventListener("click", async () => {
   try {
     const info = await App.ImportDocxTemplate();
     if (!info) return;
     state.template = info;
     state.values = {};
-    $("templateInfo").innerHTML = `<b>${esc(info.name)}</b> — phát hiện <b>${info.vars.length}</b> biến giữ chỗ.`;
-    const chips = $("templateVars");
-    chips.innerHTML = info.vars.map((v) =>
-      `<span class="chip-var" title="${esc(v.context)}">{{${esc(v.name)}}} × ${v.count}</span>`).join("");
+    state.deleted = new Set();
+    state.exportInfo = null;
+    renderChips();
     renderPreview();
+    renderExportReport();
+    try {
+      state.preview = await App.GetTemplatePreview(info.path);
+    } catch (e) {
+      state.preview = null;
+      toast("warn", "Không đọc được cấu trúc trang để xem trước Word: " + e);
+    }
+    setWordPaneVisible(true);
+    renderWordPreview();
+    logAction(`Import mẫu ${info.name} — phát hiện ${info.vars.length} biến`);
     toast("ok", `Đã quét ${info.vars.length} biến trong mẫu`);
+    pipeline();
   } catch (e) { toast("err", String(e)); }
 });
 
+/* ---- Danh sách biến dạng chip, kèm nút xóa ✕ / khôi phục ↩ ---- */
+function renderChips() {
+  const vars = state.template ? state.template.vars : [];
+  const kept = vars.filter((v) => !state.deleted.has(v.name));
+  const del = vars.filter((v) => state.deleted.has(v.name));
+
+  const box = $("templateVars");
+  box.innerHTML = kept.map((v) =>
+    `<span class="chip-var" title="${esc(v.context)}">` +
+      `<span class="chip-name">{{${esc(v.name)}}}</span><span class="chip-count">× ${v.count}</span>` +
+      `<button class="chip-del" data-del="${esc(v.name)}" title="Xóa biến này — sẽ bị loại khỏi file Word xuất ra">✕</button>` +
+    `</span>`).join("");
+
+  const delBox = $("deletedVars");
+  delBox.innerHTML = del.map((v) =>
+    `<span class="chip-var" title="${esc(v.context)}">` +
+      `<span class="chip-name">{{${esc(v.name)}}}</span><span class="chip-count">× ${v.count}</span>` +
+      `<button class="chip-restore" data-restore="${esc(v.name)}" title="Khôi phục biến này">↩</button>` +
+    `</span>`).join("");
+  $("deletedVarsWrap").hidden = del.length === 0;
+
+  box.querySelectorAll("[data-del]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.deleted.add(el.dataset.del);
+      logAction(`Xóa biến {{${el.dataset.del}}} khỏi văn bản xuất`);
+      refreshTab2();
+      toast("info", `Đã xóa {{${el.dataset.del}}} khỏi văn bản`);
+    });
+  });
+  delBox.querySelectorAll("[data-restore]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.deleted.delete(el.dataset.restore);
+      logAction(`Khôi phục biến {{${el.dataset.restore}}}`);
+      refreshTab2();
+    });
+  });
+
+  if (state.template) {
+    $("templateInfo").innerHTML =
+      `<b>${esc(state.template.name)}</b> — phát hiện <b>${vars.length}</b> biến giữ chỗ, đang giữ <b>${kept.length}</b>` +
+      (del.length ? `, đã xóa <b>${del.length}</b>` : "") + `.`;
+  }
+}
+
+$("btnRestoreAll").addEventListener("click", () => {
+  const n = state.deleted.size;
+  state.deleted.clear();
+  logAction(`Khôi phục tất cả ${n} biến đã xóa`);
+  refreshTab2();
+});
+
+function refreshTab2() {
+  renderChips();
+  renderPreview();
+  renderWordPreview();
+  pipeline();
+}
+
+/* ---- AI soạn nội dung cho các biến còn giữ (bỏ qua biến đã xóa) ---- */
 $("btnGenerateDoc").addEventListener("click", () => {
   if (!state.template) { toast("warn", "Hãy import mẫu .docx trước"); return; }
   const note = $("composeNote").value.trim();
   const dataJSON = $("dataJSON").value.trim();
+  const existing = {};
+  Object.entries(state.values).forEach(([k, v]) => {
+    if (!state.deleted.has(k) && String(v || "").trim()) existing[k] = v;
+  });
   $("btnGenerateDoc").disabled = true;
+  docgenT0 = Date.now();
   setProgress("docgenProgressWrap", "docgenBar", "docgenProgressText", 0, "Chuẩn bị…");
-  App.GenerateDocContent(state.template.path, dataJSON, note, state.values);
+  App.GenerateDocContent(state.template.path, dataJSON, note, existing, [...state.deleted]);
 });
+
+/* ---- Đồng bộ giá trị từ ô nhập tay vào state trước khi xuất ---- */
+function syncValuesFromInputs() {
+  $("previewList").querySelectorAll("textarea").forEach((ta) => {
+    state.values[ta.dataset.key] = ta.value;
+  });
+}
+
+/* ---- Danh sách ô chỉnh sửa từng biến (bỏ qua biến đã xóa) ---- */
+let wpTimer = 0;
+function wordPreviewSoon() {
+  clearTimeout(wpTimer);
+  wpTimer = setTimeout(renderWordPreview, 160);
+}
 
 function renderPreview() {
   const wrap = $("previewWrap");
   const list = $("previewList");
   if (!state.template) return;
-  const vars = state.template.vars;
-  if (!vars.length) return;
+  const vars = (state.template.vars || []).filter((v) => !state.deleted.has(v.name));
+  if (!vars.length && !state.deleted.size) return;
 
   wrap.className = "hint";
-  wrap.textContent = "Sửa trực tiếp nội dung từng biến — định dạng font/khung/bảng của mẫu sẽ được giữ nguyên khi xuất.";
+  wrap.textContent = "Sửa trực tiếp nội dung từng biến — định dạng font/khung/bảng của mẫu sẽ được giữ nguyên khi xuất. Kiểm tra tổng thể ở Bước 3 trước khi xuất.";
   list.innerHTML = "";
   vars.forEach((v) => {
     const item = document.createElement("div");
@@ -330,30 +676,167 @@ function renderPreview() {
     const val = state.values[v.name] || "";
     item.innerHTML = `
       <label><span>{{${esc(v.name)}}} <small>× ${v.count}</small></span><small>${esc(v.context.slice(0, 70))}…</small></label>
-      <textarea data-key="${esc(v.name)}" rows="3">${esc(val)}</textarea>`;
+      <textarea data-key="${esc(v.name)}" rows="3" placeholder="Để trống — biến này sẽ được liệt kê ở bảng kiểm Bước 3.1">${esc(val)}</textarea>`;
     list.appendChild(item);
   });
   list.querySelectorAll("textarea").forEach((ta) => {
-    ta.addEventListener("change", () => { state.values[ta.dataset.key] = ta.value; });
+    ta.addEventListener("input", () => {
+      state.values[ta.dataset.key] = ta.value;
+      wordPreviewSoon();
+    });
   });
 }
 
+/* ============================================================
+ * Bước 3 — XEM TRƯỚC WORD: vẽ trang giấy A4 từ cấu trúc mẫu
+ * (backend GetTemplatePreview) + giá trị biến hiện tại.
+ * ============================================================ */
+
+function substitute(text) {
+  let out = esc(text);
+  out = out.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (m, raw) => {
+    const key = normKey(raw);
+    if (state.deleted.has(key)) return ""; // biến đã xóa -> không hiện trong văn bản
+    const v = String(state.values[key] ?? "").trim();
+    if (v) return `<span class="pv-fill">${esc(v).replace(/\n/g, "<br>")}</span>`;
+    return `<span class="pv-missing">{{${esc(raw)}}}</span>`;
+  });
+  return out.replace(/\n/g, "<br>").replace(/\t/g, "&nbsp;&nbsp;&nbsp;&nbsp;");
+}
+
+function paraHTML(p) {
+  const size = p.size > 0 ? p.size + "pt" : "13pt";
+  const font = p.font || "Times New Roman";
+  const align = p.align === "justify" ? "justify" : (p.align || "left");
+  const style = `text-align:${align};font-family:'${esc(font)}','Times New Roman',serif;font-size:${size};` +
+    (p.bold ? "font-weight:700;" : "") + (p.italic ? "font-style:italic;" : "") +
+    (p.indent ? `text-indent:${p.indent}cm;` : "");
+  return `<p class="wp-p" style="${style}">${substitute(p.text) || "&nbsp;"}</p>`;
+}
+
+function cellHTML(cell) {
+  return (cell.paras || []).map((p) => paraHTML(p)).join("") || "&nbsp;";
+}
+
+function tableHTML(rows) {
+  let h = '<table class="wp-t"><tbody>';
+  rows.forEach((row, ri) => {
+    h += "<tr>";
+    (row || []).forEach((cell, ci) => {
+      if (cell.vMerge === "continue") return; // ô gộp dọc do phía trên chiếm chỗ
+      const span = cell.span > 1 ? ` colspan="${cell.span}"` : "";
+      let rs = "";
+      if (cell.vMerge === "restart") {
+        let n = 1;
+        for (let k = ri + 1; k < rows.length && rows[k][ci] && rows[k][ci].vMerge === "continue"; k++) n++;
+        if (n > 1) rs = ` rowspan="${n}"`;
+      }
+      h += `<td${span}${rs}>${cellHTML(cell)}</td>`;
+    });
+    h += "</tr>";
+  });
+  return h + "</tbody></table>";
+}
+
+function renderWordPreview() {
+  const page = $("wordPage");
+  const pv = state.preview;
+  if (!pv || !pv.blocks || !pv.blocks.length) {
+    page.innerHTML = state.template
+      ? '<div class="empty">Không đọc được cấu trúc trang của mẫu này — xem trước Word không khả dụng, xuất file vẫn hoạt động bình thường.</div>'
+      : '<div class="empty">Chưa có mẫu .docx — hãy import mẫu ở Bước 2.1 để xem trước trang giấy.</div>';
+    page.style.width = "";
+    page.style.padding = "";
+    page.style.zoom = "";
+    $("wordMeta").textContent = "";
+    return;
+  }
+  let html = "";
+  pv.blocks.forEach((b) => {
+    if (b.type === "table" && b.rows && b.rows.length) html += tableHTML(b.rows);
+    else if (b.para) html += paraHTML(b.para);
+  });
+  page.innerHTML = html || '<div class="empty">Mẫu không có khối nội dung nào.</div>';
+  page.style.width = pv.pageW + "cm";
+  page.style.padding = `${pv.marginT}cm ${pv.marginR}cm ${pv.marginB}cm ${pv.marginL}cm`;
+  $("wordMeta").textContent = `${pv.pageW}×${pv.pageH}cm · ${pv.blocks.length} khối · ${pv.numPH} thẻ`;
+  fitWordPage();
+}
+
+// Thu nhỏ trang A4 cho vừa khung xem trước (zoom giữ đúng bố cục trang giấy).
+function fitWordPage() {
+  const page = $("wordPage");
+  const scroll = document.querySelector(".word-scroll");
+  if (!page || !scroll || !page.style.width) return;
+  const natural = parseFloat(page.style.width) * 96 / 2.54; // cm -> px @96dpi
+  const avail = Math.max(200, scroll.clientWidth - 26);
+  const s = Math.min(1, avail / natural);
+  page.style.zoom = s < 0.999 ? s.toFixed(4) : "";
+}
+window.addEventListener("resize", () => fitWordPage());
+
+function setWordPaneVisible(show) {
+  $("wordPreviewPane").hidden = !show;
+  $("btnToggleWord").textContent = show ? "🙈 Ẩn xem trước Word" : "👁 Xem trước Word";
+  if (show) fitWordPage();
+}
+
+$("btnToggleWord").addEventListener("click", () => {
+  setWordPaneVisible($("wordPreviewPane").hidden);
+});
+
+/* ---- Bước 3.1: nút kiểm tra lại + xác nhận bản nháp ---- */
+$("btnRunPreflight").addEventListener("click", () => { pipeline(); });
+$("confirmMissing").addEventListener("change", () => renderPreflight());
+
+/* ---- Bước 3.2: xuất file Word + hậu kiểm tự động ---- */
 $("btnExportDocx").addEventListener("click", async () => {
   if (!state.template) { toast("warn", "Chưa chọn mẫu .docx"); return; }
-  $("previewList").querySelectorAll("textarea").forEach((ta) => {
-    state.values[ta.dataset.key] = ta.value;
+  syncValuesFromInputs();
+  const vals = {};
+  Object.entries(state.values).forEach(([k, v]) => {
+    if (!state.deleted.has(k)) vals[k] = v;
   });
-  if (!Object.keys(state.values).length) { toast("warn", "Chưa có nội dung để xuất"); return; }
+  if (!Object.keys(vals).length && !state.deleted.size) {
+    toast("warn", "Chưa có nội dung để xuất"); return;
+  }
   $("btnExportDocx").disabled = true;
+  const t0 = Date.now();
   try {
-    const p = await App.ExportDocx(state.template.path, state.values);
-    if (p) toast("ok", "Đã xuất file Word: " + p);
+    const p = await App.ExportDocx(state.template.path, vals, [...state.deleted]);
+    if (p) {
+      let leftovers = null;
+      try { leftovers = (await App.VerifyDocxOutput(p)) || []; } catch (e) { leftovers = null; }
+      state.exportInfo = { path: p, leftovers: leftovers || [], verifyOk: leftovers !== null, ms: Date.now() - t0 };
+      renderExportReport();
+      const n = state.exportInfo.leftovers.length;
+      logAction(`Xuất Word: ${basename(p)} — hậu kiểm ${state.exportInfo.verifyOk ? (n ? `${n} biến sót` : "0 biến sót ✓") : "không thực hiện được"}`);
+      if (state.exportInfo.verifyOk && n) {
+        toast("warn", `File đã xuất còn ${n} biến giữ chỗ — xem "Hậu kiểm sản phẩm" ở Bước 3.2`);
+      } else {
+        toast("ok", "Đã xuất file Word: " + basename(p));
+      }
+    }
   } catch (e) { toast("err", String(e)); }
   $("btnExportDocx").disabled = false;
+  pipeline();
+});
+
+/* ---- Quét lại file đã xuất (nút hậu kiểm thủ công) ---- */
+$("btnReverify").addEventListener("click", async () => {
+  const ex = state.exportInfo;
+  if (!ex) return;
+  try {
+    const left = (await App.VerifyDocxOutput(ex.path)) || [];
+    state.exportInfo = { path: ex.path, leftovers: left, verifyOk: true, ms: ex.ms };
+    renderExportReport();
+    logAction(`Quét lại ${basename(ex.path)} — ${left.length} biến sót`);
+    pipeline();
+  } catch (e) { toast("err", String(e)); }
 });
 
 /* ============================================================
- * TAB 3 — Browser Agent
+ * TAB 4 — Browser Agent (công cụ phụ)
  * ============================================================ */
 
 $("btnBrowserStart").addEventListener("click", () => {
@@ -364,6 +847,7 @@ $("btnBrowserStart").addEventListener("click", () => {
   if (App.BrowserStart(url, goal)) {
     $("btnBrowserStart").disabled = true;
     $("btnBrowserStop").disabled = false;
+    logAction("Browser Agent bắt đầu phiên");
   }
 });
 
@@ -406,5 +890,7 @@ function browserLogAppend(text, cls, prependBreak) {
     const info = await App.GetAppInfo();
     $("appVersion").textContent = "v" + info.version;
   } catch (e) { /* bỏ qua */ }
+  logAction("Mở phiên làm việc mới");
+  pipeline(); // vẽ ribbon + bảng kiểm lần đầu
   // Trạng thái model sẽ được cập nhật qua sự kiện ai:status từ backend
 })();

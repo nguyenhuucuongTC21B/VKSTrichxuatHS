@@ -19,6 +19,148 @@ export namespace docgen {
 
 }
 
+export namespace docx {
+	
+	export class PreviewCell {
+	    paras: PreviewPara[];
+	    span: number;
+	    vMerge: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PreviewCell(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.paras = this.convertValues(source["paras"], PreviewPara);
+	        this.span = source["span"];
+	        this.vMerge = source["vMerge"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PreviewPara {
+	    text: string;
+	    align: string;
+	    bold: boolean;
+	    italic: boolean;
+	    size: number;
+	    font: string;
+	    indent: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PreviewPara(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.text = source["text"];
+	        this.align = source["align"];
+	        this.bold = source["bold"];
+	        this.italic = source["italic"];
+	        this.size = source["size"];
+	        this.font = source["font"];
+	        this.indent = source["indent"];
+	    }
+	}
+	export class PreviewBlock {
+	    type: string;
+	    para?: PreviewPara;
+	    rows?: PreviewCell[][];
+	
+	    static createFrom(source: any = {}) {
+	        return new PreviewBlock(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.type = source["type"];
+	        this.para = this.convertValues(source["para"], PreviewPara);
+	        this.rows = this.convertValues(source["rows"], PreviewCell);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class PreviewDoc {
+	    blocks: PreviewBlock[];
+	    pageW: number;
+	    pageH: number;
+	    marginT: number;
+	    marginR: number;
+	    marginB: number;
+	    marginL: number;
+	    numPH: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PreviewDoc(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.blocks = this.convertValues(source["blocks"], PreviewBlock);
+	        this.pageW = source["pageW"];
+	        this.pageH = source["pageH"];
+	        this.marginT = source["marginT"];
+	        this.marginR = source["marginR"];
+	        this.marginB = source["marginB"];
+	        this.marginL = source["marginL"];
+	        this.numPH = source["numPH"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace extractor {
 	
 	export class Field {

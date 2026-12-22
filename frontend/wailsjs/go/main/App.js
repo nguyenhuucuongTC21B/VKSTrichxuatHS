@@ -18,16 +18,16 @@ export function BrowserStop() {
   return window['go']['main']['App']['BrowserStop']();
 }
 
-export function ExportDocx(arg1, arg2) {
-  return window['go']['main']['App']['ExportDocx'](arg1, arg2);
+export function ExportDocx(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ExportDocx'](arg1, arg2, arg3);
 }
 
 export function ExportExcel(arg1, arg2) {
   return window['go']['main']['App']['ExportExcel'](arg1, arg2);
 }
 
-export function GenerateDocContent(arg1, arg2, arg3, arg4) {
-  return window['go']['main']['App']['GenerateDocContent'](arg1, arg2, arg3, arg4);
+export function GenerateDocContent(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['GenerateDocContent'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function GetAppInfo() {
@@ -44,6 +44,10 @@ export function GetLastRows() {
 
 export function GetModelStatus() {
   return window['go']['main']['App']['GetModelStatus']();
+}
+
+export function GetTemplatePreview(arg1) {
+  return window['go']['main']['App']['GetTemplatePreview'](arg1);
 }
 
 export function ImportDocxTemplate() {
@@ -68,6 +72,10 @@ export function SelectModelFile() {
 
 export function SelectPdfs() {
   return window['go']['main']['App']['SelectPdfs']();
+}
+
+export function VerifyDocxOutput(arg1) {
+  return window['go']['main']['App']['VerifyDocxOutput'](arg1);
 }
 
 export function UnloadModel() {

@@ -6,11 +6,34 @@
 
 ## Tính năng
 
-| Tab | Chức năng |
+Giao diện tổ chức theo **quy trình 4 bước có tiêu chí nghiệm thu** (ribbon trạng thái hiển thị vị trí và điều kiện đạt của từng bước ngay dưới thanh tab):
+
+| Bước | Chức năng |
 |---|---|
-| **1 · Trích xuất PDF** | Chọn nhiều PDF → cảnh báo tự động PDF ảnh scan → **AI tự đề xuất bộ trường** (Auto-Detect Schema) → bảng thêm/sửa/xóa trường, **lưu/tải mẫu cấu hình JSON** → chạy lọc hàng loạt với tiến trình real-time → xuất `.xlsx` hoặc chuyển dữ liệu sang Tab 2 |
-| **2 · Soạn thảo văn bản** | Import mẫu `.docx` (Tờ trình / Quyết định / Báo cáo) → **tự quét toàn bộ biến `{{ten_bien}}`** → AI viết nội dung hành chính chuẩn cho từng biến dựa trên dữ liệu PDF + ghi chú của bạn → xem trước & chỉnh sửa → **xuất file Word giữ nguyên 100% định dạng mẫu** (font, khung, bảng, thể thức Nghị định 30/2020/NĐ-CP) |
-| **3 · Browser Agent** | Nhập URL + mục tiêu công việc → rút gọn DOM tiết kiệm token → AI sinh lệnh JSON (`click`, `input`, `extract`, `done`) → **go-rod điều khiển Chrome/Edge có sẵn trên máy** (không tải Chromium) |
+| **1 · Nguồn dữ liệu (PDF → Excel)** | Chọn nhiều PDF → cảnh báo tự động PDF ảnh scan → **AI tự đề xuất bộ trường** (Auto-Detect Schema) → bảng thêm/sửa/xóa trường, **lưu/tải mẫu cấu hình JSON** → chạy lọc hàng loạt với tiến trình real-time → xuất `.xlsx` hoặc gửi dữ liệu sang Bước 2 |
+| **2 · Mẫu & Soạn nội dung** | Import mẫu `.docx` (Tờ trình / Quyết định / Báo cáo) → **tự quét toàn bộ biến `{{ten_bien}}`** → AI viết nội dung hành chính chuẩn cho từng biến dựa trên dữ liệu PDF + ghi chú của bạn → chỉnh sửa trực tiếp từng biến |
+| **3 · Kiểm tra & Xuất bản** | **Bảng kiểm trước khi xuất** (nguồn dữ liệu / mẫu / nội dung biến / AI engine — mỗi tiêu chí có bằng chứng đo được) → **xem trước trang giấy A4** đúng định dạng mẫu → xuất file Word giữ nguyên 100% định dạng (font, khung, bảng, thể thức Nghị định 30/2020/NĐ-CP) → **hậu kiểm tự động: quét lại file xuất ra, báo số biến còn sót** |
+| **4 · Browser Agent** (công cụ phụ) | Nhập URL + mục tiêu công việc → rút gọn DOM tiết kiệm token → AI sinh lệnh JSON (`click`, `input`, `extract`, `done`) → **go-rod điều khiển Chrome/Edge có sẵn trên máy** (không tải Chromium) |
+
+### Xóa biến không cần & Xem trước Word (Bước 2–3)
+
+- **Nút ✕ bên cạnh từng biến** AI phát hiện: biến nào không cần cho văn bản cuối thì xóa đi — biến đã xóa được thay bằng chuỗi rỗng khi xuất và **đoạn văn trống chứa nó bị gỡ bỏ hẳn** (an toàn cho đoạn nằm trong bảng, chứa ảnh). AI cũng **bỏ qua biến đã xóa** khi soạn thảo nên chạy nhanh hơn đáng kể. Xóa nhầm? Nhấn ↩ trên chip hoặc "khôi phục tất cả".
+- **Khung "Xem trước Word"** (Bước 3.2): trang giấy A4 (đúng khổ và lề trang của mẫu, canh lề/đậm/nghiêng/cỡ chữ theo run của mẫu, vẽ bảng biểu) hiển thị trực quan văn bản sau khi thay biến — cập nhật **ngay khi bạn gõ** ở Bước 2.3. Giá trị đã điền **nền vàng**, thẻ chưa có nội dung **{{đỏ}}**, biến đã xóa không hiển thị.
+
+## Mới ở bản 1.1.0 — quy trình làm việc khoa học (kế thừa từ dự án viocr)
+
+Các ưu điểm đã được nghiên cứu từ mã nguồn `viocr` và chuyển hóa phù hợp với mô hình desktop Wails của VKSTrichxuatHS — mỗi điểm đều có lý do kỹ thuật, không chép máy móc:
+
+| Nguyên tắc ở viocr | Áp dụng vào VKSTrichxuatHS |
+|---|---|
+| Các panel đánh số `1. ĐẦU VÀO → 2. KẾT QUẢ` + phân loại trang có ngưỡng nghiệm thu (tỉ lệ âm tiết ≥ 85%) | **Ribbon quy trình 4 bước** dưới thanh tab: mỗi bước hiện trạng thái (đạt / cảnh báo / chưa làm) kèm số liệu cụ thể; nhấn vào bước để chuyển tab. Không cho phép "bỏ qua im lặng": cần trải qua các bước mới có sản phẩm |
+| Bộ hiệu chỉnh **CÓ KIỂM SOÁT** — "mọi chỗ sửa đều ghi log, không sửa im lặng" (M4), modal "Chỗ đã sửa" | **Nhật ký phiên làm việc**: mọi thao tác (import mẫu, xóa/khôi phục biến, AI soạn, xuất file…) được ghi kèm thời gian, xem lại qua nút 🕘 trên thanh tab (tối đa 200 dòng); đồng bộ ghi vào `app.log` |
+| **Bench M6** — CER/WER đo bằng số, "không cảm tính"; UI hiển thị ký tự/độ tin cậy/thời gian | **Dòng thống kê đo được** sau mỗi operations: số file lỗi + thời gian trích xuất; số biến AI đã soạn + thời gian trung bình/biến |
+| Hậu kiểm sản phẩm (pNeedsRebuild so CER > 20% mới dựng lại; bench gold/out) | **Hậu kiểm tự động sau xuất**: `internal/docx/verify.go` quét lại file `.docx` vừa tạo (cùng quy ước ghép text theo đoạn với engine thay thế), liệt kê biến còn sót; 7 unit test bảo trợ; nút "Quét lại file đã xuất" |
+| Trang chữ PDF chưa đạt ngưỡng → chặn đưa vào đường Text | **Bảng kiểm preflight Bước 3.1**: 4 tiêu chí (nguồn / mẫu / nội dung / AI) với màu trạng thái; nút Xuất tự khóa khi chưa có mẫu; biến thiếu nội dung phải được xác nhận "vẫn xuất bản nháp" mới cho qua |
+| Modal **Hướng dẫn / Giới thiệu** ngay trong giao diện | **Modal Hướng dẫn** (F1): quy trình 4 bước, nguyên tắc làm việc, phím tắt (`Ctrl+1..4` chuyển bước, `Esc` đóng) |
+
+Không chuyển sang: engine OCR / LDM / đường Text PDF của viocr (khác phạm vi — VKST làm việc trên lớp văn bản .docx và PDF có text); giao diện web local (VKST là desktop Wails có sẵn); layout sidebar (ribbon đạt cùng mục tiêu định vị quy trình mà không phá bố cục hiện có).
 
 ## Kiến trúc
 
@@ -107,7 +130,7 @@ git push origin v1.0.0
 ```
 VKSTrichxuatHS/
 ├── main.go                      # Wails entry, embed frontend/
-├── app.go                       # Bindings cho 3 tab
+├── app.go                       # Bindings cho 4 bước quy trình
 ├── wails.json
 ├── go.mod
 ├── build.ps1                    # Build script (tải DLL qua yzma → libs.zip → wails build)
@@ -118,6 +141,7 @@ VKSTrichxuatHS/
 │   ├── pdf/reader.go
 │   ├── extractor/service.go
 │   ├── docx/template.go         # máy biến mẫu {{...}} giữ nguyên định dạng
+│   ├── docx/verify.go           # hậu kiểm: quét biến còn sót trong file đã xuất
 │   ├── docgen/generator.go
 │   ├── browser/agent.go
 │   ├── report/excel.go
