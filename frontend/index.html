@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VKS Trích xuất Hồ sơ — AI cục bộ (offline)</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ======= THANH TRẠNG THÁI TRÊN CÙNG ======= -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">VKS</div>
+      <div>
+        <h1>Trích xuất Hồ sơ &amp; Soạn thảo văn bản AI</h1>
+        <p class="subtitle">Chạy 100% cục bộ — llama.cpp + Qwen, không cần Internet</p>
+      </div>
+    </div>
+    <div class="status-area">
+      <div id="aiStatusChip" class="chip chip-wait" title="Trạng thái AI engine">
+        <span class="dot"></span><span id="aiStatusText">Đang khởi động...</span>
+      </div>
+      <div id="aiMeta" class="meta">—</div>
+      <button id="btnPickModel" class="btn btn-ghost" title="Chọn file model .gguf để nạp">Chọn model…</button>
+      <button id="btnUnloadModel" class="btn btn-ghost" title="Giải phóng model khỏi RAM">Giải phóng</button>
+    </div>
+  </header>
+
+  <!-- ======= TAB BAR ======= -->
+  <nav class="tabs">
+    <button class="tab active" data-tab="tab1">1 · Trích xuất PDF &amp; Trường dữ liệu</button>
+    <button class="tab" data-tab="tab2">2 · Soạn thảo Báo cáo / Tờ trình / Quyết định</button>
+    <button class="tab" data-tab="tab3">3 · Browser Agent</button>
+  </nav>
+
+  <main>
+    <!-- ==================================================== -->
+    <!-- TAB 1: TRÍCH XUẤT PDF & TÙY CHỈNH TRƯỜNG DỮ LIỆU    -->
+    <!-- ==================================================== -->
+    <section id="tab1" class="tab-panel active">
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Bước 1 — Chọn file PDF</h2>
+          <div class="actions">
+            <button id="btnSelectPdfs" class="btn btn-primary">Chọn file PDF…</button>
+          </div>
+        </div>
+        <div class="progress-wrap" id="selectProgressWrap" hidden>
+          <div class="progress"><div class="bar" id="selectBar"></div></div>
+          <span id="selectProgressText"></span>
+        </div>
+        <div id="pdfList" class="file-list"></div>
+        <p class="hint">Cảnh báo tự động nếu file là PDF ảnh scan (không có lớp văn bản) — hãy OCR trước khi trích xuất.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Bước 2 — Bộ trường dữ liệu (Auto-Detect &amp; Tùy chỉnh)</h2>
+          <div class="actions">
+            <button id="btnAutoDetect" class="btn">AI nhận diện từ file mẫu…</button>
+            <button id="btnAddField" class="btn">+ Thêm trường</button>
+            <button id="btnSaveSchema" class="btn">Lưu mẫu JSON…</button>
+            <button id="btnLoadSchema" class="btn">Tải mẫu JSON…</button>
+          </div>
+        </div>
+        <table class="grid" id="fieldTable">
+          <thead>
+            <tr>
+              <th style="width:22%">Tên trường</th>
+              <th style="width:20%">Key JSON</th>
+              <th>Mô tả / quy tắc trích xuất</th>
+              <th style="width:7%">Bắt buộc</th>
+              <th style="width:8%"></th>
+            </tr>
+          </thead>
+          <tbody id="fieldRows"></tbody>
+        </table>
+        <div class="field note">
+          <label for="extractNote">Ghi chú / chỉ đạo trích xuất (không bắt buộc):</label>
+          <textarea id="extractNote" rows="2" placeholder="Ví dụ: Giá trị hợp đồng lấy từ mục 'Tổng giá trị gói thầu', định dạng số tiền bằng số..."></textarea>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Bước 3 — Chạy lọc hàng loạt</h2>
+          <div class="actions">
+            <button id="btnRunExtract" class="btn btn-primary">▶ Chạy trích xuất</button>
+          </div>
+        </div>
+        <div class="progress-wrap" id="extractProgressWrap" hidden>
+          <div class="progress"><div class="bar" id="extractBar"></div></div>
+          <span id="extractProgressText"></span>
+        </div>
+        <div id="resultWrap" hidden>
+          <div class="table-scroll">
+            <table class="grid" id="resultTable"></table>
+          </div>
+          <div class="actions" style="margin-top:12px">
+            <button id="btnExportExcel" class="btn btn-success">⤓ Xuất Excel (.xlsx)</button>
+            <button id="btnSendToTab2" class="btn btn-outline">Gửi dữ liệu sang Tab 2 ⇒</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================================================== -->
+    <!-- TAB 2: SOẠNH THẢO VĂN BẢN THEO MẪU .DOCX            -->
+    <!-- ==================================================== -->
+    <section id="tab2" class="tab-panel">
+      <div class="cols-2">
+        <div class="card">
+          <div class="card-head">
+            <h2>Mẫu văn bản .docx</h2>
+            <div class="actions">
+              <button id="btnImportTemplate" class="btn btn-primary">Import mẫu .docx…</button>
+            </div>
+          </div>
+          <div id="templateInfo" class="hint">Chưa chọn mẫu. Mẫu cần chứa các biến giữ chỗ dạng <code>{{ten_bien}}</code>.</div>
+          <div id="templateVars" class="chips"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Dữ liệu nguồn &amp; chỉ đạo</h2></div>
+          <div class="field">
+            <label for="dataJSON">Dữ liệu hồ sơ (JSON — tự điền từ Tab 1, có thể sửa):</label>
+            <textarea id="dataJSON" rows="7" placeholder='[{"ten_du_an":"...", "chu_dau_tu":"..."}]'></textarea>
+          </div>
+          <div class="field">
+            <label for="composeNote">Ghi chú / chỉ đạo soạn thảo (không bắt buộc):</label>
+            <textarea id="composeNote" rows="3" placeholder="Ví dụ: Kinh phí lấy số 12.500.000.000 đồng; giọng văn trang trọng, nhấn mạnh tiến độ đúng hạn..."></textarea>
+          </div>
+          <div class="actions">
+            <button id="btnGenerateDoc" class="btn btn-primary">✨ AI soạn nội dung cho từng biến</button>
+          </div>
+          <div class="progress-wrap" id="docgenProgressWrap" hidden>
+            <div class="progress"><div class="bar" id="docgenBar"></div></div>
+            <span id="docgenProgressText"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Xem trước &amp; chỉnh sửa nội dung từng biến</h2>
+          <div class="actions">
+            <button id="btnExportDocx" class="btn btn-success">📄 Xuất file Word (.docx)</button>
+          </div>
+        </div>
+        <div id="previewWrap" class="hint">Nhấn "AI soạn nội dung" — hoặc nhập tay — rồi xuất file Word hoàn chỉnh giữ nguyên định dạng mẫu.</div>
+        <div id="previewList" class="preview-list"></div>
+      </div>
+    </section>
+
+    <!-- ==================================================== -->
+    <!-- TAB 3: BROWSER AGENT                                -->
+    <!-- ==================================================== -->
+    <section id="tab3" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>Nhiệm vụ tự động trên trình duyệt (Chrome/Edge có sẵn)</h2>
+          <div class="actions">
+            <button id="btnBrowserStart" class="btn btn-primary">▶ Chạy agent</button>
+            <button id="btnBrowserStop" class="btn btn-danger" disabled>■ Dừng</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="browserUrl">URL:</label>
+          <input id="browserUrl" type="text" placeholder="https://muasamcong.mpi.gov.vn hoặc cổng thông tin nội bộ...">
+        </div>
+        <div class="field">
+          <label for="browserGoal">Mục tiêu công việc:</label>
+          <textarea id="browserGoal" rows="3" placeholder="Ví dụ: Đăng nhập bằng thông tin trong dữ liệu, mở biểu mẫu 'Cập nhật tiến độ', điền các trường từ dữ liệu hồ sơ rồi bấm Lưu"></textarea>
+        </div>
+        <p class="hint">Agent rút gọn DOM, AI sinh lệnh JSON (click / input / extract / done) và rod thực thi trên Edge/Chrome thật của máy bạn — không tải Chromium, không gửi dữ liệu ra ngoài.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Nhật ký thực thi</h2></div>
+        <div id="browserLog" class="console"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast thông báo -->
+  <div id="toasts" class="toasts"></div>
+
+  <footer class="footer">
+    VKSTrichxuatHS <span id="appVersion"></span> · Đóng gói 1 exe · Model GGUF đặt cạnh file exe
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

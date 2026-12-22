@@ -1,0 +1,57 @@
+[
+  {
+    "name": "Tên chủ đầu tư",
+    "key": "chu_dau_tu",
+    "description": "Tên cơ quan/đơn vị chủ quản hoặc chủ đầu tư ghi trên phần thể thức văn bản"
+  },
+  {
+    "name": "Số hiệu văn bản",
+    "key": "so_hieu",
+    "description": "Số và ký hiệu văn bản, ví dụ 123/TTr-UBND, thường nằm ngay đầu trang"
+  },
+  {
+    "name": "Tên dự án / công việc",
+    "key": "ten_du_an",
+    "description": "Tên đầy đủ của dự án hoặc hạng mục công việc được đề cập trong phần mở đầu"
+  },
+  {
+    "name": "Địa điểm thực hiện",
+    "key": "dia_diem",
+    "description": "Địa chỉ, khu vực thi công hoặc phạm vi thực hiện (xã/phường, tỉnh/thành)"
+  },
+  {
+    "name": "Căn cứ pháp lý",
+    "key": "can_cu_phap_ly",
+    "description": "Các văn bản pháp lý nêu trong phần 'Căn cứ': quyết định, thông tư, kế hoạch..."
+  },
+  {
+    "name": "Giá trị hợp đồng / kinh phí",
+    "key": "kinh_phi",
+    "description": "Số tiền bằng chữ và số trong phần kinh phí hoặc giá trị gói thầu"
+  },
+  {
+    "name": "Thời gian thực hiện",
+    "key": "thoi_gian",
+    "description": "Ngày bắt đầu - kết thúc hoặc tiến độ các giai đoạn"
+  },
+  {
+    "name": "Hạng mục công tác chính",
+    "key": "hang_muc_chinh",
+    "description": "Các hạng mục thi công/nhiệm vụ chính được liệt kê trong phần nội dung"
+  },
+  {
+    "name": "Đơn vị thi công",
+    "key": "don_vi_thi_cong",
+    "description": "Nhà thầu/đơn vị được trúng thầu hoặc nhận thực hiện"
+  },
+  {
+    "name": "Người ký văn bản",
+    "key": "nguoi_ky",
+    "description": "Họ tên người ký ở phần chữ ký cuối văn bản"
+  },
+  {
+    "name": "Chức danh người ký",
+    "key": "chuc_danh_nguoi_ky",
+    "description": "Chức danh của người ký: Giám đốc, Chủ tịch, Trưởng ban..."
+  }
+]

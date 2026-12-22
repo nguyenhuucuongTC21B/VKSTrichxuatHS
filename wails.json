@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "VKSTrichxuatHS",
+  "outputfilename": "VKSTrichxuatHS",
+  "frontend:dir": "frontend",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "nguyenhuucuongTC21B"
+  },
+  "info": {
+    "productName": "VKS Trich xuat Ho so",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright © 2026",
+    "comments": "Trích xuất hồ sơ PDF và soạn thảo văn bản hành chính bằng AI chạy cục bộ (Qwen + llama.cpp), hoàn toàn offline."
+  }
+}

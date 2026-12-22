@@ -1,0 +1,13 @@
+{
+  "fixed": {
+    "file_version": "1.0.0"
+  },
+  "info": {
+    "product_name": "VKS Trich xuat Ho so",
+    "product_version": "1.0.0",
+    "company_name": "nguyenhuucuongTC21B",
+    "file_description": "Trich xuat ho so PDF va soan thao van ban hanh chinh bang AI cuc bo",
+    "legal_copyright": "Copyright 2026",
+    "comments": "Chay 100% offline - llama.cpp + Qwen GGUF"
+  }
+}
