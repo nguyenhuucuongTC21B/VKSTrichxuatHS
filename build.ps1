@@ -31,7 +31,14 @@ try {
 
     Write-Host "== [3/5] Nén DLL vào internal/ai/libs.zip để nhúng vào exe ==" -ForegroundColor Cyan
     if (Test-Path ".\internal\ai\libs.zip") { Remove-Item ".\internal\ai\libs.zip" -Force }
-    Compress-Archive -Path ".\llama_libs\*.dll" -DestinationPath ".\internal\ai\libs.zip" -CompressionLevel Optimal -Force
+    # Chỉ giữ DLL app cần: llama.dll, ggml.dll, ggml-base.dll, libomp.dll,
+    # ggml-rpc.dll, ggml-cpu-*.dll — bỏ llama-common.dll/mtmd.dll/*-impl.dll
+    # (chỉ dành cho tool llama-cli/server) để exe nhẹ đi ~10MB.
+    $keep = @('llama.dll','ggml.dll','ggml-base.dll','libomp.dll','ggml-rpc.dll')
+    $keep += (Get-ChildItem ".\llama_libs" -Filter 'ggml-cpu-*.dll' | Select-Object -ExpandProperty Name)
+    $paths = $keep | ForEach-Object { ".\llama_libs\$_" }
+    Compress-Archive -Path $paths -DestinationPath ".\internal\ai\libs.zip" -CompressionLevel Optimal -Force
+    Write-Host ("   libs.zip: {0} MB ({1} DLL)" -f [math]::Round((Get-Item ".\internal\ai\libs.zip").Length / 1MB, 1), $keep.Count) -ForegroundColor Green
 
     Write-Host "== [4/5] Biên dịch wails build (CGO_ENABLED=0, -ldflags `"-s -w`") ==" -ForegroundColor Cyan
     $env:CGO_ENABLED = "0"

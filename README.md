@@ -133,3 +133,6 @@ VKSTrichxuatHS/
 - **Mẫu .docx**: phải lưu ở định dạng `.docx` hiện đại (không phải `.doc` cũ). Biến giữ chỗ dạng `{{ten_bien}}` — xem mẫu ví dụ tại `samples/`.
 - **Browser Agent** yêu cầu máy có Chrome hoặc Edge (Windows 10/11 mặc định có Edge). Agent chạy có cửa sổ trình duyệt để bạn quan sát, có nút Dừng khẩn cấp.
 - **Offline tuyệt đối**: không có lời gọi mạng nào lúc runtime. DLL trích xuất vào `%LOCALAPPDATA%` và model đọc từ ổ đĩa cục bộ.
+- **Nhật ký lỗi**: app ghi log khởi động và lỗi AI vào `%APPDATA%\VKSTrichxuatHS\app.log` (`C:\Users\<tên bạn>\AppData\Roaming\VKSTrichxuatHS\app.log`). Nếu exe không mở được cửa sổ hoặc AI báo lỗi, mở file này để xem nguyên nhân — mỗi lần chạy đều ghi thêm vào cuối.
+- **DLL chỉ giữ phần cần thiết**: exe nhúng `llama.dll`, `ggml.dll`, `ggml-base.dll`, `libomp.dll`, `ggml-rpc.dll` và `ggml-cpu-*.dll` (dispatch theo CPU). Các DLL tool (`llama-common.dll`, `mtmd.dll`, `*-impl.dll`) bị loại — app chỉ dùng binding yzma, không dùng llama-cli/server.
+

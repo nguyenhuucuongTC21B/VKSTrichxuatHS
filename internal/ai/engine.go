@@ -86,15 +86,19 @@ func (e *Engine) Load(libDir string, opts Options) error {
 		return fmt.Errorf("chưa có thư viện llama.cpp: DLL chưa được giải nén hoặc chưa đóng gói vào exe")
 	}
 
-	// Tắt log của llama.cpp để không hiện cửa sổ console rối trên GUI.
-	llama.LogSet(llama.LogSilent())
-
+	// QUAN TRỌNG: llama.Load() phải chạy ĐẦU TIÊN — nó resolve các con trỏ hàm
+	// ffi (bao gồm llama_log_set). Gọi LogSet trước Load sẽ gọi ffi.Fun chưa
+	// prepare → SIGSEGV giết process ngay khi khởi động (cửa sổ không kịp hiện).
 	if err := llama.Load(libDir); err != nil {
 		return fmt.Errorf("không nạp được thư viện llama.cpp từ %s: %w", libDir, err)
 	}
 	if err := llama.Init(); err != nil {
 		return fmt.Errorf("khởi tạo backend ggml lỗi: %w", err)
 	}
+
+	// Tắt log của llama.cpp để không hiện cửa sổ console rối trên GUI.
+	// Chỉ gọi sau khi Load() đã resolve xong llama_log_set.
+	llama.LogSet(llama.LogSilent())
 
 	mp := llama.ModelDefaultParams()
 	mp.NGpuLayers = opts.NGpuLayers

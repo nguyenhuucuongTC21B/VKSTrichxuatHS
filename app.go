@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +89,7 @@ func NewApp() *App {
 // startup được Wails gọi khi cửa sổ khởi tạo xong.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	log.Printf("boot: OnStartup — bắt đầu khởi tạo AI nền")
 	go a.bootAI() // giải nén DLL + tự nạp model trong nền để cửa sổ hiện ngay
 }
 
@@ -97,7 +100,17 @@ func (a *App) shutdown(ctx context.Context) {
 
 // bootAI: giải nén DLL llama.cpp ra %LOCALAPPDATA% (lần đầu) rồi tự nạp model
 // nằm cạnh file exe (nếu có). Toàn bộ tiến trình phát sự kiện "ai:status".
+// recover đảm bảo mọi panic trong khởi tạo AI đều ghi vào log và báo ra UI
+// thay vì làm chết cả process (trước đây cửa sổ đóng im lặng khi lỗi ffi).
 func (a *App) bootAI() {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("PANIC bootAI: %v\n%s", r, debug.Stack())
+			a.emitStatus("Lỗi khởi động AI: " + fmt.Sprint(r))
+		}
+	}()
+
+	log.Printf("bootAI: giải nén thư viện llama.cpp...")
 	a.emitStatus("Đang giải nén thư viện llama.cpp...")
 	dir, err := ai.EnsureLibraries()
 	a.mu.Lock()
@@ -111,12 +124,15 @@ func (a *App) bootAI() {
 		a.emitStatus(err.Error())
 		return
 	}
+	log.Printf("bootAI: DLL sẵn sàng tại %s", dir)
 
 	mp := a.findModelFile()
 	if mp == "" {
+		log.Printf("bootAI: không tìm thấy file GGUF cạnh exe")
 		a.emitStatus("Chưa tìm thấy file model .gguf cạnh file exe — hãy đặt Qwen3-4B-UD-Q3_K_XL.gguf cạnh VKSTrichxuatHS.exe rồi chọn lại model")
 		return
 	}
+	log.Printf("bootAI: tự nạp model %s", mp)
 	a.loadModelAsync(mp)
 }
 
@@ -159,6 +175,12 @@ func (a *App) loadModelAsync(path string) {
 
 	go func() {
 		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("PANIC loadModel: %v\n%s", r, debug.Stack())
+				a.mu.Lock()
+				a.loadErr = "Lỗi nạp model: " + fmt.Sprint(r)
+				a.mu.Unlock()
+			}
 			a.mu.Lock()
 			a.loading = false
 			a.mu.Unlock()
