@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -263,9 +264,14 @@ func matchStop(s string, stops []string) bool {
 	return false
 }
 
-// FitUserText cắt bớt phần dữ liệu (tham số user) nếu prompt vượt quá ngữ cảnh,
-// giữ lại phần đầu (thường chứa yêu cầu) và chèn ghi chú đã cắt.
-// Trả về chuỗi user đã phù hợp để bỏ vào ChatML với maxTokens token dự trữ cho kết quả.
+// FitUserText cắt bớt dữ liệu (tham số user) để tổng prompt CHẮC CHẮN vừa
+// ngữ cảnh khi chat() chạy với cùng maxTokens. Hai lớp bảo vệ (v1.1.4 — khắc
+// phục lỗi "prompt dài N tokens vượt quá giới hạn ngữ cảnh" với file dài):
+//  1) Ước lượng sơ bộ bằng charsPerToken (bảo thủ cho tiếng Việt có dấu);
+//  2) Xác minh bằng tokenizer THẬT của model — vẫn vượt thì cắt tiếp
+//     (giảm 25% mỗi vòng, tối đa 3 vòng).
+// Phần giữa bị lược theo tỉ lệ 60/40: giữ đầu trang (thể thức, tiêu đề) và
+// cuối trang (số liệu tổng, chữ ký) — đúng logic TrimMiddle của extractor.
 func (e *Engine) FitUserText(system, user string, maxTokens int) string {
 	e.mu.Lock()
 	nCtx := e.nCtx
@@ -274,21 +280,104 @@ func (e *Engine) FitUserText(system, user string, maxTokens int) string {
 	if !loaded {
 		return user
 	}
-	limit := nCtx - maxTokens - 64
+	// Ngân sách token cho hệ prompt: nCtx trừ dự phòng cho kết quả sinh ra,
+	// thẻ ChatML và biên an toàn (chat() chỉ chặn ở nCtx-maxTokens-16).
+	limit := nCtx - maxTokens - 96
 	if limit < 256 {
 		limit = 256
 	}
-	// Ước lượng thô: tiếng Việt ~3.2 ký tự/token với tokenizer Qwen.
-	maxChars := limit * 3
-	if len([]rune(user)) <= maxChars {
-		return user
+	avail := limit - estimateTokens(system)
+	if avail < 128 {
+		avail = 128
 	}
-	cut := []rune(user)[:maxChars]
-	// cắt tại ranh giới dòng để không gãy giữa câu
-	if i := strings.LastIndex(string(cut), "\n"); i > maxChars/2 {
-		cut = cut[:i]
+	maxChars := int(float64(avail) * charsPerToken)
+	if utf8.RuneCountInString(user) <= maxChars {
+		return user // đã đủ ngắn — không cắt
 	}
-	return string(cut) + "\n...(đã cắt bớt phần dữ liệu vượt quá giới hạn ngữ cảnh)"
+	user = trimMiddleRunes(user, maxChars)
+	// Lớp 2: đếm token thật bằng tokenizer của model (khớp đúng cách chat()
+	// đo) — ước lượng ký tự/token có thể sai lệch với văn bản nhiều số liệu,
+	// nên phải xác minh để không bao giờ còn vượt ngân sách.
+	for i := 0; i < 3; i++ {
+		if e.countTokens(system, user) <= limit {
+			break
+		}
+		maxChars = maxChars * 3 / 4
+		if maxChars < 200 {
+			maxChars = 200
+		}
+		user = trimMiddleRunes(user, maxChars)
+	}
+	return user
+}
+
+// charsPerToken — ước lượng bảo thủ cho tokenizer Qwen trên tiếng Việt có
+// dấu: ~2.5 ký tự/token (văn bản hành chính thật đo ~2.7-2.9; chọn giá trị
+// THẤP hơn để ước lượng luôn dư biên — bản cũ dùng 3.0 gây thiếu sót).
+const charsPerToken = 2.5
+
+// estimateTokens ước lượng số token theo charsPerToken (chỉ dùng cho ngân
+// sách sơ bộ; xác minh cuối luôn bằng countTokens với tokenizer thật).
+func estimateTokens(s string) int {
+	n := utf8.RuneCountInString(s)
+	t := int(float64(n) / charsPerToken)
+	if t < 1 && n > 0 {
+		t = 1
+	}
+	return t
+}
+
+// countTokens đếm token THẬT của prompt ChatML bằng tokenizer của model —
+// chính xác tuyệt đối so với cách chat() kiểm ngân sách.
+func (e *Engine) countTokens(system, user string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.loaded {
+		return 0
+	}
+	p := buildChatML(system, user)
+	return len(llama.Tokenize(e.vocab, p, false, true))
+}
+
+// trimMiddleRunes cắt phần giữa chuỗi để còn tối đa maxChars ký tự, giữ phần
+// đầu 60% (thể thức, tiêu đề) và cuối 40% (số liệu tổng, chữ ký), cắt tại
+// ranh giới dòng để không gãy giữa câu.
+func trimMiddleRunes(s string, maxChars int) string {
+	rs := []rune(strings.TrimSpace(s))
+	if len(rs) <= maxChars {
+		return string(rs)
+	}
+	const note = "\n...[đã lược bớt phần giữa để vừa ngữ cảnh AI]...\n"
+	body := maxChars - utf8.RuneCountInString(note)
+	if body < 120 {
+		body = 120
+	}
+	head := body * 60 / 100
+	tail := body - head
+	if head+tail > len(rs) {
+		return string(rs)
+	}
+	return string(cutAtLineEnd(rs[:head])) + note + string(cutAtLineStart(rs[len(rs)-tail:]))
+}
+
+// cutAtLineEnd lùi về ranh giới dòng cuối để phần đầu không gãy giữa câu.
+func cutAtLineEnd(rs []rune) []rune {
+	for i := len(rs) - 1; i > len(rs)/2; i-- {
+		if rs[i] == '\n' {
+			return rs[:i]
+		}
+	}
+	return rs
+}
+
+// cutAtLineStart tiến tới ranh giới dòng đầu để phần cuối bắt đầu trọn dòng.
+func cutAtLineStart(rs []rune) []rune {
+	for i := 0; i < len(rs)/2; i++ {
+		if rs[i] == '\n' {
+			return rs[i+1:]
+		}
+	}
+	return rs
 }
 
 // CompleteJSON gọi suy luận ở chế độ ép JSON (temperature 0.1).

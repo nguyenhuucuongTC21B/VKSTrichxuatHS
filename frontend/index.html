@@ -82,8 +82,9 @@
             <button id="btnPickViocr" class="btn btn-sm">Chọn viocr.exe…</button>
             <label class="ocr-word" title="Tự động xuất file Word chứa nội dung OCR ra cạnh file PDF (tên file: ten-file-ocr.docx)"><input type="checkbox" id="ocrWord" checked> 📄 Xuất Word sau OCR</label>
             <button id="btnOcrAll" class="btn btn-sm btn-primary" disabled>OCR tất cả file scan</button>
+            <button id="btnMergeWord" class="btn btn-sm" disabled title="Cần ít nhất 2 file đã OCR để gộp thành 1 hồ sơ Word">📚 Gộp Word hồ sơ</button>
           </div>
-          <p class="hint" style="margin-top:6px">File ảnh scan không có lớp văn bản sẽ được trích ảnh từng trang rồi OCR offline bằng <b>viocr</b> (cùng tác giả, đặt cạnh VKSTrichxuatHS.exe). Kết quả qua cổng chất lượng: tỉ lệ âm tiết tiếng Việt hợp lệ ≥ 85%.</p>
+          <p class="hint" style="margin-top:6px">File ảnh scan không có lớp văn bản sẽ được trích ảnh từng trang rồi OCR offline bằng <b>viocr</b> (cùng tác giả, đặt cạnh VKSTrichxuatHS.exe). Kết quả qua cổng chất lượng: tỉ lệ âm tiết tiếng Việt hợp lệ ≥ 85%. Kết quả OCR được <b>lưu cache theo hash file</b> — phiên sau file giống hệt không phải OCR lại; nút <b>📚 Gộp Word hồ sơ</b> gộp nhiều file OCR thành 1 tài liệu.</p>
           <div class="progress-wrap" id="ocrProgressWrap" hidden>
             <div class="progress"><div class="bar" id="ocrBarFill"></div></div>
             <span id="ocrProgressText"></span>

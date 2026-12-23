@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"vkstrichxuaths/internal/ai"
 	"vkstrichxuaths/internal/normalize"
@@ -180,7 +181,16 @@ func ExtractOne(fileName, text string, fields []Field, note string, eng *ai.Engi
 		return res
 	}
 
-	user := eng.FitUserText(extractSystem, BuildExtractUser(fields, text, note), 1200)
+	// FitUserText (v1.1.4): cắt theo ngân sách nCtx - maxTokens rồi xác minh
+	// bằng tokenizer thật — file dài (vd. bảng giá nhiều trang) không còn gây
+	// lỗi "prompt vượt quá giới hạn ngữ cảnh 4096". Cảnh báo rút gọn hiển thị
+	// ở cột Ghi chú để người dùng biết kết quả dựa trên văn bản đã lược bớt.
+	built := BuildExtractUser(fields, text, note)
+	user := eng.FitUserText(extractSystem, built, 1200)
+	if utf8.RuneCountInString(user) < utf8.RuneCountInString(built)*9/10 {
+		res.Err = fmt.Sprintf("văn bản dài — đã rút gọn còn %d ký tự để vừa ngữ cảnh AI (giữ đầu + cuối); cân nhắc tách file nhỏ hơn nếu thiếu dữ liệu",
+			utf8.RuneCountInString(user))
+	}
 	raw, err := eng.CompleteJSON(extractSystem, user, 1200)
 	if err != nil {
 		res.Err = err.Error()

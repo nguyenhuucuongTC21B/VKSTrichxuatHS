@@ -44,6 +44,8 @@ export function UnloadModel():Promise<boolean>;
 
 export function ExportOcrWord(arg1:string):Promise<string>;
 
+export function MergeOcrWord(arg1:Array<string>):Promise<string>;
+
 export function OcrScanned(arg1:Array<string>, arg2:boolean):Promise<boolean>;
 
 export function OpenPath(arg1:string):Promise<void>;

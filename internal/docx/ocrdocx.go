@@ -61,12 +61,13 @@ func WritePlainDocx(pages [][]string, path string) (string, error) {
 	b.WriteString(xmlHdr)
 	b.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)
 	total := 0
+	add := func(s string) { b.WriteString(s) }
 	for i, lines := range pages {
 		if i > 0 {
-			b.WriteString(`<w:p><w:r>` + ocrRunPr + `<w:br w:type="page"/></w:r></w:p>`)
+			add(`<w:p><w:r>` + ocrRunPr + `<w:br w:type="page"/></w:r></w:p>`)
 		}
 		for _, ln := range lines {
-			b.WriteString(ocrPara(ln))
+			add(ocrPara(ln))
 			if strings.TrimSpace(ln) != "" {
 				total++ // chỉ đếm dòng có nội dung — toàn trang rỗng là lỗi
 			}
@@ -75,9 +76,58 @@ func WritePlainDocx(pages [][]string, path string) (string, error) {
 	if total == 0 {
 		return "", fmt.Errorf("nội dung OCR trống — không có gì để xuất Word")
 	}
-	b.WriteString(sectPrA4)
-	b.WriteString(`</w:body></w:document>`)
+	return closeOcrDocx(b.String(), path)
+}
 
+// Section là 1 phần của hồ sơ gộp: tên file nguồn + các trang OCR của nó.
+type Section struct {
+	Name  string
+	Pages [][]string
+}
+
+// WriteMergedDocx gộp NHIỀU file OCR thành 1 hồ sơ Word (v1.1.4): mỗi phần
+// mở đầu bằng dòng tiêu đề in đậm "Phần n — <tên file>", ngắt trang giữa
+// các trang trong phần và giữa các phần. Định dạng như WritePlainDocx
+// (khổ A4, lề Nghị định 30/2020/NĐ-CP, Times New Roman 13pt).
+func WriteMergedDocx(sections []Section, path string) (string, error) {
+	if len(sections) == 0 {
+		return "", fmt.Errorf("không có phần nào để gộp")
+	}
+	var b strings.Builder
+	b.WriteString(xmlHdr)
+	b.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)
+	total := 0
+	add := func(s string) { b.WriteString(s) }
+	n := 0
+	for i, sec := range sections {
+		if i > 0 {
+			add(`<w:p><w:r>` + ocrRunPr + `<w:br w:type="page"/></w:r></w:p>`)
+		}
+		if strings.TrimSpace(sec.Name) != "" {
+			n++
+			add(ocrHeading(fmt.Sprintf("Phần %d — %s", n, sec.Name)))
+		}
+		for j, lines := range sec.Pages {
+			if j > 0 {
+				add(`<w:p><w:r>` + ocrRunPr + `<w:br w:type="page"/></w:r></w:p>`)
+			}
+			for _, ln := range lines {
+				add(ocrPara(ln))
+				if strings.TrimSpace(ln) != "" {
+					total++
+				}
+			}
+		}
+	}
+	if total == 0 {
+		return "", fmt.Errorf("nội dung OCR trống — không có gì để gộp Word")
+	}
+	return closeOcrDocx(b.String(), path)
+}
+
+// closeOcrDocx thêm section A4 + đóng gói OOXML dùng chung cho 2 hàm viết.
+func closeOcrDocx(body string, path string) (string, error) {
+	doc := body + sectPrA4 + `</w:body></w:document>`
 	f, err := os.Create(path)
 	if err != nil {
 		return "", fmt.Errorf("không tạo được file %s: %w", path, err)
@@ -94,7 +144,7 @@ func WritePlainDocx(pages [][]string, path string) (string, error) {
 		_ = f.Close()
 		return "", err
 	}
-	if err := addZipEntry(zw, "word/document.xml", b.String()); err != nil {
+	if err := addZipEntry(zw, "word/document.xml", doc); err != nil {
 		_ = zw.Close()
 		_ = f.Close()
 		return "", err
@@ -107,6 +157,13 @@ func WritePlainDocx(pages [][]string, path string) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// ocrHeading — dòng tiêu đề phần in đậm (tên file nguồn trong hồ sơ gộp).
+func ocrHeading(line string) string {
+	bold := `<w:rPr><w:rFonts w:ascii="` + ocrFont + `" w:hAnsi="` + ocrFont + `"/>` +
+		`<w:b/><w:sz w:val="` + ocrSize + `"/><w:szCs w:val="` + ocrSize + `"/></w:rPr>`
+	return `<w:p><w:r>` + bold + `<w:t xml:space="preserve">` + xmlEscape(line) + `</w:t></w:r></w:p>`
 }
 
 func addZipEntry(zw *zip.Writer, name, content string) error {

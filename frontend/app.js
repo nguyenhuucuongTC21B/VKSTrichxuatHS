@@ -324,9 +324,16 @@ function renderViocrStatus(st) {
 
 function updateOcrButtons() {
   const scans = state.files.filter((f) => f.isScanned && !state.ocrMeta[f.path]);
+  const ocrCnt = state.files.filter((f) => state.ocrMeta[f.path]).length;
   $("ocrBar").hidden = !state.files.some((f) => f.isScanned);
   $("btnOcrAll").disabled = state.ocrRunning || !state.viocr || !state.viocr.found || !scans.length;
   $("btnOcrAll").textContent = state.ocrRunning ? "⏳ Đang OCR…" : `OCR ${scans.length} file scan`;
+  // Gộp Word hồ sơ: cần ≥ 2 file đã OCR (v1.1.4).
+  const mergeBtn = $("btnMergeWord");
+  mergeBtn.disabled = state.ocrRunning || ocrCnt < 2;
+  mergeBtn.title = ocrCnt < 2
+    ? "Cần ít nhất 2 file đã OCR để gộp thành 1 hồ sơ Word"
+    : `Gộp nội dung OCR của ${ocrCnt} file thành 1 hồ sơ Word`;
 }
 
 async function startOcr(paths) {
@@ -346,29 +353,36 @@ async function startOcr(paths) {
 }
 
 rt.EventsOn("ocr:progress", (d) => {
-  // {file, page, pages, fileIndex, fileTotal, phase} — phase: extract|ocr
+  // {file, page, pages, fileIndex, fileTotal, phase} — phase: extract|ocr|cache
   const pct = ((d.fileIndex + (d.page - 0.5) / Math.max(1, d.pages)) / Math.max(1, d.fileTotal)) * 100;
-  setProgress("ocrProgressWrap", "ocrBarFill", "ocrProgressText", pct,
-    d.phase === "extract" ? `Trích ảnh trang ${d.page}/${d.pages}: ${basename(d.file)}` : `OCR trang ${d.page}/${d.pages}: ${basename(d.file)}`);
+  const txt = d.phase === "extract" ? `Trích ảnh trang ${d.page}/${d.pages}: ${basename(d.file)}`
+    : d.phase === "cache" ? `Đã dùng kết quả OCR trong cache: ${basename(d.file)}`
+    : `OCR trang ${d.page}/${d.pages}: ${basename(d.file)}`;
+  setProgress("ocrProgressWrap", "ocrBarFill", "ocrProgressText", pct, txt);
 });
 
 rt.EventsOn("ocr:done", (d) => {
-  // {file, path, ok, pages, ms, ratio, textLen, docx, err}
+  // {file, path, ok, pages, ms, ratio, textLen, docx, cached, err}
   state.ocrRunning = false;
   setProgress("ocrProgressWrap", "ocrBarFill", "ocrProgressText", null);
   const f = state.files.find((x) => x.path === d.path);
   if (d.ok) {
-    state.ocrMeta[d.path] = { pages: d.pages, ms: d.ms, ratio: d.ratio, textLen: d.textLen, docx: d.docx || "" };
+    state.ocrMeta[d.path] = { pages: d.pages, ms: d.ms, ratio: d.ratio, textLen: d.textLen, docx: d.docx || "", cached: !!d.cached };
     if (f) { f.numPages = d.pages; f.textLen = d.textLen; }
     const pct = Math.round((d.ratio || 0) * 100);
     const secs = ((d.ms || 0) / 1000).toFixed(1);
     const wordTxt = d.docx ? ` · Word: ${basename(d.docx)}` : "";
-    if ((d.ratio || 0) >= 0.85) {
+    if (d.cached) {
+      // Cache hit (v1.1.4): file giống hệt đã OCR ở phiên trước — không OCR lại.
+      toast("ok", `${basename(d.file)}: dùng kết quả OCR đã lưu trong cache (${d.pages} trang · chất lượng ${pct}%) — không OCR lại${wordTxt}`);
+      logAction(`OCR cache hit ${basename(d.file)}: ${d.pages} trang · ${pct}% · 0s (không OCR lại)${wordTxt}`);
+    } else if ((d.ratio || 0) >= 0.85) {
       toast("ok", `OCR xong ${basename(d.file)}: ${d.pages} trang · ${secs}s · chất lượng ${pct}% (đạt ≥85%)${wordTxt}`);
+      logAction(`OCR xong ${basename(d.file)}: ${d.pages} trang · ${secs}s · âm tiết hợp lệ ${pct}%${wordTxt}`);
     } else {
       toast("warn", `OCR xong ${basename(d.file)} nhưng chất lượng THẤP: ${pct}% < 85% — bản scan có thể mờ/nghiêng, cân nhắc scan lại${wordTxt}`);
+      logAction(`OCR xong ${basename(d.file)} (chất lượng thấp ${pct}%): ${d.pages} trang · ${secs}s${wordTxt}`);
     }
-    logAction(`OCR xong ${basename(d.file)}: ${d.pages} trang · ${secs}s · âm tiết hợp lệ ${pct}%${wordTxt}`);
   } else {
     toast("err", `OCR lỗi ${basename(d.file)}: ${d.err}`);
     logAction(`OCR LỖI ${basename(d.file)}: ${d.err}`);
@@ -382,6 +396,23 @@ $("btnOcrAll").addEventListener("click", () => {
   const paths = state.files.filter((f) => f.isScanned && !state.ocrMeta[f.path]).map((f) => f.path);
   if (!paths.length) { toast("warn", "Không còn file scan nào cần OCR"); return; }
   startOcr(paths);
+});
+
+// Gộp Word hồ sơ (v1.1.4): gộp nội dung OCR của các file đã OCR thành 1
+// file Word — mỗi file là 1 phần có tiêu đề "Phần n — tên file".
+$("btnMergeWord").addEventListener("click", async () => {
+  const paths = state.files.filter((f) => state.ocrMeta[f.path]).map((f) => f.path);
+  if (paths.length < 2) { toast("warn", "Cần ít nhất 2 file đã OCR để gộp"); return; }
+  $("btnMergeWord").disabled = true;
+  try {
+    const p = await App.MergeOcrWord(paths);
+    if (p) {
+      toast("ok", "Đã gộp " + paths.length + " file OCR thành 1 hồ sơ Word: " + basename(p));
+      logAction("Gộp Word hồ sơ từ " + paths.length + " file OCR: " + basename(p));
+      try { await App.OpenPath(p); } catch (e) { /* mở file lỗi — đã lưu */ }
+    }
+  } catch (e) { toast("err", String(e)); }
+  updateOcrButtons();
 });
 
 $("btnPickViocr").addEventListener("click", async () => {
@@ -453,6 +484,8 @@ const GUIDE_HTML = `
   <li>Phần mềm tự trích ảnh từng trang scan trong PDF rồi đưa cho viocr nhận dạng (PP-OCRv5 + VietOCR, hỗ trợ seq2seq/transformer).</li>
   <li>Kết quả được <b>chấm chất lượng</b> bằng tỉ lệ âm tiết tiếng Việt hợp lệ trên từ điển 18.778 âm tiết: <b>≥ 85% đạt</b> (ngưỡng phân loại trang của viocr); thấp hơn sẽ cảnh báo để bạn scan lại.</li>
   <li><b>Xuất Word sau OCR:</b> tích chọn "📄 Xuất Word sau OCR" (mặc định bật) — file <code>ten-file-ocr.docx</code> chứa toàn bộ nội dung nhận dạng xuất ra cạnh file PDF ngay sau khi OCR xong. Nút <b>📄 Word</b> ở từng file cho xuất lại (từ nội dung OCR đã có, không OCR lần nữa) và mở file.</li>
+  <li><b>Cache OCR theo hash (mới ở 1.1.4):</b> kết quả OCR được lưu theo "vân tay" SHA-256 của file PDF — phiên làm việc sau, file giống hệt sẽ dùng lại kết quả có sẵn, <b>không OCR lại</b> (nhanh gần như tức thì). Cache tự vô hiệu khi bạn nâng cấp phần mềm hoặc engine viocr (OCR lại để có chất lượng mới).</li>
+  <li><b>Gộp Word hồ sơ (mới ở 1.1.4):</b> nút "📚 Gộp Word hồ sơ" gộp nội dung OCR của mọi file đã OCR thành <b>một tài liệu</b> — mỗi file là một phần với tiêu đề in đậm "Phần n — tên file", ngắt trang giữa các phần.</li>
   <li>Sau OCR, file scan dùng được như PDF thường: AI nhận diện bộ trường, chạy trích xuất, xuất Excel, gửi sang Bước 2.</li>
 </ul>
 <h3>AI nhận diện trên 2 nhánh nguồn</h3>

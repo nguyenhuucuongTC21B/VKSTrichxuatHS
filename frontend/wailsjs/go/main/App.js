@@ -78,6 +78,10 @@ export function ExportOcrWord(arg1) {
   return window['go']['main']['App']['ExportOcrWord'](arg1);
 }
 
+export function MergeOcrWord(arg1) {
+  return window['go']['main']['App']['MergeOcrWord'](arg1);
+}
+
 export function OcrScanned(arg1, arg2) {
   return window['go']['main']['App']['OcrScanned'](arg1, arg2);
 }
