@@ -1,10 +1,11 @@
-// e2eocr — công cụ chẩn đoán đường OCR end-to-end của VKSTrichxuatHS (v1.1.2),
+// e2eocr — công cụ chẩn đoán đường OCR end-to-end của VKSTrichxuatHS (v1.1.2+),
 // không cần GUI. Dùng để kiểm chứng: PDF scan → trích ảnh trang (pdfscan) →
-// viocr.exe nhận dạng (ocr) → chấm chất lượng âm tiết (vi).
+// viocr.exe nhận dạng (ocr) → chấm chất lượng âm tiết (vi) → [tuỳ chọn] xuất
+// file Word từ nội dung OCR (--docx của viocr).
 //
 // Cách dùng:
 //
-//	go run ./tools/e2eocr <file-pdf-scan> [duong-dan-viocr]
+//	go run ./tools/e2eocr <file-pdf-scan> [duong-dan-viocr] [file-xuat.docx]
 //
 // In từng bước kèm số liệu (số trang, thời gian, tỉ lệ âm tiết) — chính là
 // các tiêu chí nghiệm thu hiển thị ở Bước 1.1 của giao diện.
@@ -16,6 +17,7 @@ import (
 	"os"
 	"time"
 
+	"vkstrichxuaths/internal/docx"
 	"vkstrichxuaths/internal/ocr"
 	"vkstrichxuaths/internal/pdfscan"
 	"vkstrichxuaths/internal/vi"
@@ -23,10 +25,14 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "e2eocr: dùng: go run ./tools/e2eocr <file.pdf> [duong-dan-viocr]")
+		fmt.Fprintln(os.Stderr, "e2eocr: dùng: go run ./tools/e2eocr <file.pdf> [duong-dan-viocr] [file-xuat.docx]")
 		os.Exit(2)
 	}
 	pdfPath := os.Args[1]
+	docxPath := ""
+	if len(os.Args) >= 4 {
+		docxPath = os.Args[3]
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
@@ -63,9 +69,9 @@ func main() {
 	}
 	fmt.Printf("2. Trích ảnh: %d trang trong %.1fs\n", len(imgs), time.Since(t0).Seconds())
 
-	// 3) OCR bằng viocr.
+	// 3) OCR bằng viocr (docxPath != "" → viocr tự viết Word sau OCR).
 	t1 := time.Now()
-	pages, err := ocr.Run(ctx, info.Path, imgs, func(i, n int) {
+	pages, err := ocr.Run(ctx, info.Path, imgs, docxPath, func(i, n int) {
 		fmt.Printf("   OCR trang %d/%d\n", i, n)
 	})
 	if err != nil && len(pages) == 0 {
@@ -80,6 +86,17 @@ func main() {
 	ratio := vi.ValidRatio(text)
 	fmt.Printf("4. Văn bản: %d ký tự · tỉ lệ âm tiết hợp lệ %.0f%% (ngưỡng %.0f%% → %s)\n",
 		len([]rune(text)), ratio*100, vi.Threshold*100, gateLabel(ratio))
+	if docxPath != "" {
+		if _, serr := os.Stat(docxPath); serr == nil {
+			if verr := docx.VerifySanity(docxPath); verr != nil {
+				fmt.Printf("5. Word %s: KHÔNG hợp lệ — %v\n", docxPath, verr)
+			} else if left, lerr := docx.VerifyDocxOutput(docxPath); lerr == nil {
+				fmt.Printf("5. Word %s: hợp lệ · hậu kiểm %d biến sót (OCR không sinh biến)\n", docxPath, len(left))
+			}
+		} else {
+			fmt.Printf("5. Word %s: KHÔNG được tạo\n", docxPath)
+		}
+	}
 	fmt.Println("--- 10 dòng đầu ---")
 	count := 0
 	for _, line := range splitLines(text) {

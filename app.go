@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -85,16 +87,18 @@ type App struct {
 
 	browserRunning bool
 
-	viocr       ocr.Info // engine OCR tìm thấy lần gần nhất
-	ocrRunning  bool
+	viocr      ocr.Info                    // engine OCR tìm thấy lần gần nhất
+	ocrRunning bool
+	ocrPages   map[string][]ocr.PageResult // nội dung OCR đã nhận dạng, theo path PDF
 }
 
 // NewApp khởi tạo ứng dụng.
 func NewApp() *App {
 	return &App{
-		engine: ai.NewEngine(),
-		agent:  browser.New(),
-		docs:   map[string]*pdf.Document{},
+		engine:   ai.NewEngine(),
+		agent:    browser.New(),
+		docs:     map[string]*pdf.Document{},
+		ocrPages: map[string][]ocr.PageResult{},
 	}
 }
 
@@ -681,7 +685,7 @@ func (a *App) ExportDocx(templatePath string, values map[string]string, deleted 
 
 // VerifyDocxOutput quét file .docx (mẫu hoặc file đã xuất) và trả về danh sách
 // biến giữ chỗ {{...}} còn sót — dùng cho bảng kiểm "Kiểm tra & Xuất bản"
-// ở Tab 3 của giao diện: kết quả đo được, không cảm tính.
+// ở Bước 3 của giao diện: kết quả đo được, không cảm tính.
 func (a *App) VerifyDocxOutput(path string) ([]string, error) {
 	if path == "" {
 		return nil, fmt.Errorf("chưa có đường dẫn file để kiểm tra")
@@ -757,11 +761,12 @@ func (a *App) BrowserIsRunning() bool {
 }
 
 // ============================================================
-// Bindings OCR (v1.1.2): file PDF scan → viocr.exe → văn bản
-// Kế thừa kiến trúc viocr: engine OCR là 1 exe độc lập đặt cạnh
-// VKSTrichxuatHS.exe; VKST trích ảnh trang (internal/pdfscan) rồi
-// gọi viocr --json (internal/ocr). Chất lượng chấm bằng tỉ lệ âm
-// tiết hợp lệ (internal/vi — ngưỡng 85% như pipeline của viocr).
+// Bindings OCR (v1.1.2) + Xuất Word sau OCR (v1.1.3): file PDF
+// scan → viocr.exe → văn bản Word. Kế thừa kiến trúc viocr:
+// engine OCR là 1 exe độc lập đặt cạnh VKSTrichxuatHS.exe; VKST
+// trích ảnh trang (internal/pdfscan) rồi gọi viocr --json
+// (internal/ocr). Chất lượng chấm bằng tỉ lệ âm tiết hợp lệ
+// (internal/vi — ngưỡng 85% như pipeline của viocr).
 // ============================================================
 
 // configDir trả thư mục cấu hình ứng dụng (%AppData%\VKSTrichxuatHS) —
@@ -812,14 +817,23 @@ func (a *App) SelectViocrExe() (ViocrInfo, error) {
 	return a.ViocrStatus(), nil
 }
 
+// ocrDocxPathFor — tên file Word xuất từ OCR: <thư mục PDF>/<tên>-ocr.docx.
+func ocrDocxPathFor(pdfPath string) string {
+	dir := filepath.Dir(pdfPath)
+	base := strings.TrimSuffix(filepath.Base(pdfPath), filepath.Ext(pdfPath))
+	return filepath.Join(dir, base+"-ocr.docx")
+}
+
 // OcrScanned OCR hàng loạt file PDF ảnh scan bằng viocr (bất đồng bộ, chạy
 // tuần tự từng file). Quy trình mỗi file — mỗi bước đều đo được:
 //   1) trích ảnh trang nhúng (internal/pdfscan, pure Go)
-//   2) viocr.exe --json nhận dạng từng ảnh (internal/ocr, progress real-time)
+//   2) viocr.exe --json nhận dạng từng ảnh (internal/ocr, progress real-time);
+//      exportWord=true → kèm cờ --docx: viocr tự viết <tên>-ocr.docx cạnh PDF
 //   3) ghép văn bản + chấm chất lượng vi.ValidRatio (ngưỡng 85% của viocr)
-//   4) thay document trong cache → Bước 1.3 trích xuất dùng được như PDF thường
+//   4) thay document trong cache → Bước 1.3 AI nhận diện dùng như PDF thường
+// Nội dung OCR giữ trong a.ocrPages để nút "📄 Word" xuất lại mà không OCR lần nữa.
 // Phát sự kiện "ocr:progress" theo trang và "ocr:done" theo file.
-func (a *App) OcrScanned(paths []string) bool {
+func (a *App) OcrScanned(paths []string, exportWord bool) bool {
 	if len(paths) == 0 {
 		return false
 	}
@@ -858,11 +872,15 @@ func (a *App) OcrScanned(paths []string) bool {
 		for fi, p := range paths {
 			start := time.Now()
 			name := filepath.Base(p)
+			docxPath := ""
+			if exportWord {
+				docxPath = ocrDocxPathFor(p)
+			}
 			emitDone := func(ok bool, pages int, ratio float64, textLen int, errStr string) {
 				runtime.EventsEmit(a.ctx, "ocr:done", map[string]any{
 					"file": name, "path": p, "ok": ok, "pages": pages,
 					"ms": time.Since(start).Milliseconds(), "ratio": ratio,
-					"textLen": textLen, "err": errStr,
+					"textLen": textLen, "docx": docxPath, "err": errStr,
 				})
 			}
 
@@ -884,8 +902,8 @@ func (a *App) OcrScanned(paths []string) bool {
 				continue
 			}
 
-			// 2) OCR từng ảnh (progress: phase ocr).
-			pages, ocrErr := ocr.Run(a.ctx, vioc, imgs, func(i, n int) {
+			// 2) OCR từng ảnh (progress: phase ocr); exportWord → viocr --docx.
+			pages, ocrErr := ocr.Run(a.ctx, vioc, imgs, docxPath, func(i, n int) {
 				runtime.EventsEmit(a.ctx, "ocr:progress", map[string]any{
 					"file": name, "page": i, "pages": n,
 					"fileIndex": fi, "fileTotal": total, "phase": "ocr",
@@ -912,14 +930,71 @@ func (a *App) OcrScanned(paths []string) bool {
 			}
 			a.mu.Lock()
 			a.docs[p] = doc
+			a.ocrPages[p] = pages // giữ để nút 📄 Word xuất lại không cần OCR lại
 			a.mu.Unlock()
 			_ = os.RemoveAll(tmp)
 
+			// Không báo file Word nếu viocr không ghi được (dir chỉ đọc...).
+			if docxPath != "" {
+				if _, serr := os.Stat(docxPath); serr != nil {
+					log.Printf("ocr: không thấy file Word %s — %v", filepath.Base(docxPath), ocrErr)
+					docxPath = ""
+				}
+			}
+
 			// 4) Ghi log đo được (nguyên tắc: mọi bước đều có số liệu).
-			log.Printf("ocr: %s — %d trang, %d ký tự, tỉ lệ âm tiết %.0f%%, %.1fs",
-				name, len(imgs), doc.TextLen, ratio*100, time.Since(start).Seconds())
+			log.Printf("ocr: %s — %d trang, %d ký tự, tỉ lệ âm tiết %.0f%%, %.1fs%s",
+				name, len(imgs), doc.TextLen, ratio*100, time.Since(start).Seconds(),
+				map[bool]string{true: ", Word: " + filepath.Base(docxPath), false: ""}[docxPath != ""])
 			emitDone(true, len(imgs), ratio, doc.TextLen, "")
 		}
 	}()
 	return true
+}
+
+// ExportOcrWord xuất file Word từ nội dung OCR ĐÃ CÓ trong phiên (không OCR
+// lại): file <tên pdf>-ocr.docx cạnh file PDF, khổ A4 lề Nghị định 30/2020,
+// Times New Roman 13pt, mỗi dòng OCR một đoạn, ngắt trang giữa các trang.
+// Dùng cho nút "📄 Word" ở từng file sau khi OCR xong.
+func (a *App) ExportOcrWord(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("chưa có đường dẫn file PDF")
+	}
+	a.mu.Lock()
+	pages := a.ocrPages[path]
+	a.mu.Unlock()
+	if len(pages) == 0 {
+		return "", fmt.Errorf("chưa có nội dung OCR của file này trong phiên làm việc — hãy chạy OCR ở Bước 1.1 trước")
+	}
+	lines := make([][]string, len(pages))
+	for i, pg := range pages {
+		lines[i] = pg.Lines
+	}
+	out := ocrDocxPathFor(path)
+	p, err := docx.WritePlainDocx(lines, out)
+	if err != nil {
+		return "", err
+	}
+	log.Printf("ocr-word: xuất %s từ nội dung OCR (%d trang)", filepath.Base(p), len(lines))
+	a.toast("info", "Đã xuất Word từ nội dung OCR: "+filepath.Base(p))
+	return p, nil
+}
+
+// OpenPath mở file/folder bằng ứng dụng mặc định của hệ điều hành
+// (file .docx → Word/WPS, .xlsx → Excel...). Chỉ mở, không shell nào khác.
+func (a *App) OpenPath(path string) error {
+	if path == "" {
+		return fmt.Errorf("đường dẫn rỗng")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("file không tồn tại: %s", path)
+	}
+	switch goruntime.GOOS {
+	case "windows":
+		return exec.Command("cmd", "/c", "start", "", path).Start()
+	case "darwin":
+		return exec.Command("open", path).Start()
+	default:
+		return exec.Command("xdg-open", path).Start()
+	}
 }

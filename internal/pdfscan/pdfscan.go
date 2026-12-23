@@ -125,7 +125,7 @@ func parseImageObjects(raw []byte) []imgObj {
 }
 
 // findStreamEnd xác định cuối stream: ưu tiên /Length nếu là số nguyên hợp lệ
-// (đúng chuẩn PDF); số间接 tham chiếu object khác thì lùi về marker endstream.
+// (đúng chuẩn PDF); tham chiếu object khác thì lùi về marker endstream.
 func findStreamEnd(raw []byte, start, length int) int {
 	if length > 0 && start+length <= len(raw) {
 		after := start + length
@@ -187,8 +187,8 @@ func dictComponents(dict []byte) int {
 		case "/DeviceCMYK", "/CMYK":
 			return 4
 		case "/ICCBased":
-			// ICC stream có /N (số thành phần) — quét trong dict ICC nếu nối
-			// liền; mặc định 3 (RGB) là phổ biến với máy scan.
+			// ICC stream có /N (số thành phần); mặc định 3 (RGB) — phổ biến
+			// với máy scan.
 			n := regexp.MustCompile(`/N\s+(\d+)`).FindSubmatch(dict)
 			if n != nil {
 				v, _ := strconv.Atoi(string(n[1]))

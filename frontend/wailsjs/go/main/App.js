@@ -74,8 +74,16 @@ export function SelectPdfs() {
   return window['go']['main']['App']['SelectPdfs']();
 }
 
-export function OcrScanned(arg1) {
-  return window['go']['main']['App']['OcrScanned'](arg1);
+export function ExportOcrWord(arg1) {
+  return window['go']['main']['App']['ExportOcrWord'](arg1);
+}
+
+export function OcrScanned(arg1, arg2) {
+  return window['go']['main']['App']['OcrScanned'](arg1, arg2);
+}
+
+export function OpenPath(arg1) {
+  return window['go']['main']['App']['OpenPath'](arg1);
 }
 
 export function SelectViocrExe() {

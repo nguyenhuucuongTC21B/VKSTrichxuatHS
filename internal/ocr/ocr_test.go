@@ -35,6 +35,22 @@ func TestParseNDJSON(t *testing.T) {
 	}
 }
 
+// BuildArgs — hợp đồng giao tiếp với viocr CLI: --json --quiet trước, --docx
+// (khi có) kèm đường dẫn, ảnh ở cuối.
+func TestBuildArgs(t *testing.T) {
+	imgs := []string{"a.jpg", "b.png"}
+	got := BuildArgs(imgs, "")
+	want := []string{"--json", "--quiet", "a.jpg", "b.png"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("BuildArgs không có docx: %v", got)
+	}
+	got = BuildArgs(imgs, "/tmp/ra.docx")
+	want = []string{"--json", "--quiet", "--docx", "/tmp/ra.docx", "a.jpg", "b.png"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("BuildArgs có docx sai: %v", got)
+	}
+}
+
 // JoinText ghép trang bằng dòng trống kép, bỏ trang trống.
 func TestJoinText(t *testing.T) {
 	pages := []PageResult{
@@ -79,7 +95,7 @@ func TestLocateNotFound(t *testing.T) {
 // Run với exe không tồn tại → lỗi thân thiện.
 func TestRunMissingExe(t *testing.T) {
 	_, err := Run(context.Background(), filepath.Join(t.TempDir(), "viocr.exe"),
-		[]string{"a.jpg"}, nil)
+		[]string{"a.jpg"}, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "không chạy được") {
 		t.Fatalf("mong đợi lỗi 'không chạy được', được: %v", err)
 	}

@@ -3,10 +3,11 @@
 // tác giả: PP-OCRv5 det → VietOCR rec, model + ONNX Runtime nhúng trong 1 exe.
 //
 // Quy ước giao tiếp (đọc từ main.go của viocr):
-//   viocr.exe --json --quiet anh1.jpg anh2.png ...
+//   viocr.exe --json --quiet anh1.jpg anh2.png ... [--docx ra.docx]
 //   → stdout: mỗi ảnh 1 dòng JSON {file,width,height,lines,results,ms}
 //   → stderr: log tiến trình (bỏ qua khi --quiet)
 //   → exit 0 thành công; exit 1 có file lỗi
+//   → --docx: viocr tự viết file Word từ kết quả OCR (v3.0 "OCR ảnh → Word")
 // VKST chỉ cần trường "lines" (các dòng chữ theo thứ tự đọc) của từng ảnh trang.
 package ocr
 
@@ -99,14 +100,29 @@ func Version(ctx context.Context, exe string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// BuildArgs tạo tham số dòng lệnh viocr: --json --quiet, thêm --docx khi cần
+// xuất Word, cuối cùng là danh sách ảnh trang. Tách riêng để unit test được
+// hợp đồng giao tiếp với viocr.
+func BuildArgs(images []string, docxPath string) []string {
+	args := []string{"--json", "--quiet"}
+	if docxPath != "" {
+		args = append(args, "--docx", docxPath)
+	}
+	return append(args, images...)
+}
+
 // Run gọi viocr OCR một loạt ảnh trang; onPage(i, n) gọi sau mỗi ảnh xong
 // (n là tổng số ảnh truyền vào). Trả kết quả theo đúng thứ tự ảnh vào.
 // stdout được đọc TRỰC TIẾP theo dòng nên progress là real-time.
-func Run(ctx context.Context, exe string, images []string, onPage func(i, n int)) ([]PageResult, error) {
+//
+// docxPath khác rỗng → truyền thêm cờ --docx để viocr tự viết file Word từ
+// kết quả OCR (đoạn văn theo dòng đọc, ngắt trang giữa các trang) — dùng cho
+// tính năng "Xuất Word sau khi OCR" ở Bước 1.1.
+func Run(ctx context.Context, exe string, images []string, docxPath string, onPage func(i, n int)) ([]PageResult, error) {
 	if len(images) == 0 {
 		return nil, fmt.Errorf("không có ảnh trang nào để OCR")
 	}
-	args := append([]string{"--json", "--quiet"}, images...)
+	args := BuildArgs(images, docxPath)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	// Stdin = nil (/dev/null): viocr pauseIfInteractive sẽ thoát ngay thay vì
 	// chờ Enter — bridges không có console tương tác.

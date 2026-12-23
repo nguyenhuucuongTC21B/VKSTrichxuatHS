@@ -80,6 +80,7 @@
             <b>🔍 OCR file scan</b>
             <span id="viocrStatus" class="ocr-status">—</span>
             <button id="btnPickViocr" class="btn btn-sm">Chọn viocr.exe…</button>
+            <label class="ocr-word" title="Tự động xuất file Word chứa nội dung OCR ra cạnh file PDF (tên file: ten-file-ocr.docx)"><input type="checkbox" id="ocrWord" checked> 📄 Xuất Word sau OCR</label>
             <button id="btnOcrAll" class="btn btn-sm btn-primary" disabled>OCR tất cả file scan</button>
           </div>
           <p class="hint" style="margin-top:6px">File ảnh scan không có lớp văn bản sẽ được trích ảnh từng trang rồi OCR offline bằng <b>viocr</b> (cùng tác giả, đặt cạnh VKSTrichxuatHS.exe). Kết quả qua cổng chất lượng: tỉ lệ âm tiết tiếng Việt hợp lệ ≥ 85%.</p>
@@ -88,7 +89,7 @@
             <span id="ocrProgressText"></span>
           </div>
         </div>
-        <p class="hint">Cảnh báo tự động nếu file là PDF ảnh scan (không có lớp văn bản) — nhấn OCR để nhận dạng offline, hoặc tìm bản có lớp văn bản.</p>
+        <p class="hint">Cảnh báo tự động nếu file là PDF ảnh scan (không có lớp văn bản) — nhấn OCR để nhận dạng offline (kèm xuất Word nếu tích chọn), hoặc tìm bản có lớp văn bản.</p>
       </div>
 
       <div class="card">
@@ -101,6 +102,11 @@
             <button id="btnLoadSchema" class="btn">Tải mẫu JSON…</button>
           </div>
         </div>
+        <div class="field">
+          <label for="detectSample">File mẫu cho AI nhận diện — chọn 1 trong 2 loại nguồn:</label>
+          <select id="detectSample"></select>
+        </div>
+        <p class="hint">AI nhận diện hoạt động trên <b>2 nhánh nguồn</b>: <b>① PDF có lớp văn bản</b> — trích chữ trực tiếp; <b>② PDF scan đã OCR</b> — dùng nội dung nhận dạng (file có badge <span class="badge badge-ok">OCR ✓</span> ở Bước 1.1). Cả hai cho cùng một luồng: bộ trường → chạy lọc hàng loạt.</p>
         <table class="grid" id="fieldTable">
           <thead>
             <tr>

@@ -23,7 +23,7 @@ import (
 var assets embed.FS
 
 // AppVersion là phiên bản ứng dụng, hiển thị ở giao diện và trong log.
-const AppVersion = "1.1.2"
+const AppVersion = "1.1.3"
 
 // setupLogging ghi log ra %AppData%\VKSTrichxuatHS\app.log (kèm stderr khi có
 // console). Đây là ứng dụng GUI không có cửa sổ console — nếu process chết sớm
